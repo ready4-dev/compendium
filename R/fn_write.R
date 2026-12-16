@@ -1,0 +1,600 @@
+#' Write a 9-Column Classified Value Catalogue Interactive HTML Report
+#'
+#' Builds the 9-column colour-coded `DT::datatable` report from `classified_tb`
+#' and writes a self-contained HTML file to `out_dir_1L_chr`.
+#'
+#' @param classified_tb Classified catalogue tibble.
+#' @param out_dir_1L_chr Output directory path.
+#' @param file_name_1L_chr Output HTML filename.
+#'
+#' @return Invisibly returns the output HTML file path.
+#' @export
+write_ce_9col_html_report <- function(
+    classified_tb,
+    out_dir_1L_chr,
+    file_name_1L_chr = "value_catalogue_v0_5_9col_classified.html"
+) {
+  report_tb <- make_styled_9col_tb(classified_tb)
+  dt_widget <- write_styled_catalogue_dt(
+    report_tb       = report_tb,
+    hidden_cols_chr = c(".cost_shade", ".out_shade", ".ce_shade", ".ce_class_label")
+  )
+  out_file_1L_chr <- file.path(out_dir_1L_chr, file_name_1L_chr)
+  write_selfcontained_html(dt_widget = dt_widget, file_path_1L = out_file_1L_chr)
+}
+
+#' Write Classified Value Catalogue CSV, RDS, and Summary CSV Files
+#'
+#' @param classified_tb Classified catalogue tibble.
+#' @param summary_tb Summary counts tibble.
+#' @param out_dir_1L_chr Output directory path.
+#' @param prefix_1L_chr Filename prefix.
+#'
+#' @return Invisibly returns `out_dir_1L_chr`.
+#' @export
+write_ce_classified_out <- function(
+    classified_tb,
+    summary_tb,
+    out_dir_1L_chr,
+    prefix_1L_chr = "value_catalogue_v0_5_classified"
+) {
+  dir.create(out_dir_1L_chr, showWarnings = FALSE, recursive = TRUE)
+  readr::write_csv(classified_tb, file.path(out_dir_1L_chr, paste0(prefix_1L_chr, ".csv")))
+  write_rds_bundle(classified_tb, file.path(out_dir_1L_chr, paste0(prefix_1L_chr, ".rds")))
+  readr::write_csv(summary_tb, file.path(out_dir_1L_chr, paste0(prefix_1L_chr, "_summary.csv")))
+  invisible(out_dir_1L_chr)
+}
+
+#' Render EAG Intervention Menu Reports in PDF, Word, and HTML Formats
+#'
+#' Renders the EAG intervention menu R Markdown template into each requested
+#' format and strips automatic heading numbering from Word outputs via
+#' [transform_word_toc()].
+#'
+#' @param paths_ls Named list of file and directory paths (`pooled_out_dir_1L`,
+#'   `rds_04_menu_1L`, and optional `rmd_template_1L` and `functions_path_1L`).
+#' @param menu_bundle_ls Named list containing `report_date_1L` and `ref_docx_1L`.
+#' @param formats_chr Character vector of output formats (`"pdf"`, `"docx"`, `"html"`).
+#'
+#' @return Invisibly returns `paths_ls[["pooled_out_dir_1L"]]`.
+#' @export
+write_eag_intervention_menu <- function(
+    paths_ls,
+    menu_bundle_ls,
+    formats_chr = c("pdf", "docx", "html")
+) {
+  if (!requireNamespace("rmarkdown", quietly = TRUE)) {
+    stop("Package 'rmarkdown' is required by write_eag_intervention_menu().", call. = FALSE)
+  }
+
+  font_1L        <- if (.Platform[["OS.type"]] == "windows") "Arial" else "Helvetica"
+  out_dir_1L     <- paths_ls[["pooled_out_dir_1L"]]
+  dir.create(out_dir_1L, recursive = TRUE, showWarnings = FALSE)
+  report_date_1L <- menu_bundle_ls[["report_date_1L"]]
+
+  rmd_raw_1L    <- paths_ls[["rmd_template_1L"]] %||%
+    system.file("rmd/eag_intervention_menu.Rmd", package = "compendium")
+  rmd_src_1L    <- normalizePath(rmd_raw_1L, winslash = "/", mustWork = TRUE)
+  bundle_rds_1L <- normalizePath(paths_ls[["rds_04_menu_1L"]], winslash = "/", mustWork = TRUE)
+  fn_path_1L    <- if (!is.null(paths_ls[["functions_path_1L"]]) && nzchar(paths_ls[["functions_path_1L"]])) {
+    normalizePath(paths_ls[["functions_path_1L"]], winslash = "/", mustWork = TRUE)
+  } else {
+    NULL
+  }
+
+  fmt_map_chr <- c(pdf = "pdf_document", docx = "word_document", html = "html_document")
+  for (ext_1L in formats_chr) {
+    fmt_1L   <- fmt_map_chr[[ext_1L]]
+    out_file <- file.path(out_dir_1L, sprintf("eag_intervention_menu.%s", ext_1L))
+    out_opts <- if (ext_1L == "docx") {
+      ref_docx_raw <- menu_bundle_ls[["ref_docx_1L"]] %||%
+        system.file("rmd/reference.docx", package = "compendium")
+      list(reference_docx = normalizePath(ref_docx_raw, winslash = "/", mustWork = TRUE))
+    } else {
+      list()
+    }
+
+    rmarkdown::render(
+      input          = rmd_src_1L,
+      output_format  = fmt_1L,
+      output_file    = out_file,
+      output_options = out_opts,
+      params         = list(
+        report_date_1L    = report_date_1L,
+        bundle_rds_1L     = bundle_rds_1L,
+        functions_path_1L = fn_path_1L,
+        font_1L           = font_1L
+      ),
+      quiet          = TRUE
+    )
+    if (identical(ext_1L, "docx")) {
+      transform_word_toc(out_file, report_date_1L, font_1L = font_1L)
+    }
+  }
+  invisible(out_dir_1L)
+}
+
+#' Write High-Quality Intervention Divergence HTML Report
+#'
+#' Renders a self-contained HTML report containing interactive [DT::datatable()]
+#' tables comparing high-quality pooled intervention results across Australia
+#' and international cohorts by PF category, domain-expanded PF, and
+#' intervention description code.
+#'
+#' @param div_tables_ls Named list of data frames or tibbles containing
+#'   `by_pf_cat_x_intervention_code`, `by_pf_domain_x_intervention_code`, and
+#'   `by_intervention_code`.
+#' @param html_out_1L Output HTML file path.
+#'
+#' @return Invisibly returns `html_out_1L`.
+#' @export
+write_hq_inter_divergence_html <- function(div_tables_ls, html_out_1L) {
+  for (pkg_1L in c("rmarkdown", "DT")) {
+    if (!requireNamespace(pkg_1L, quietly = TRUE)) {
+      stop(
+        sprintf("Package '%s' is required by write_hq_inter_divergence_html().", pkg_1L),
+        call. = FALSE
+      )
+    }
+  }
+
+  req_names_chr <- c(
+    "by_pf_cat_x_intervention_code",
+    "by_pf_domain_x_intervention_code",
+    "by_intervention_code"
+  )
+  if (!is.list(div_tables_ls) || !all(req_names_chr %in% names(div_tables_ls))) {
+    stop(
+      sprintf(
+        "`div_tables_ls` must be a named list containing: %s.",
+        paste(req_names_chr, collapse = ", ")
+      ),
+      call. = FALSE
+    )
+  }
+
+  out_dir_1L <- dirname(html_out_1L)
+  dir.create(out_dir_1L, recursive = TRUE, showWarnings = FALSE)
+  out_abs_1L <- file.path(
+    normalizePath(out_dir_1L, winslash = "/", mustWork = TRUE),
+    basename(html_out_1L)
+  )
+
+  rmd_tmp_1L <- tempfile(fileext = ".Rmd")
+  rds_tmp_1L <- tempfile(fileext = ".rds")
+  on.exit(unlink(c(rmd_tmp_1L, rds_tmp_1L)), add = TRUE)
+
+  saveRDS(div_tables_ls, rds_tmp_1L)
+  rds_norm_1L <- normalizePath(rds_tmp_1L, winslash = "/", mustWork = TRUE)
+
+  writeLines(c(
+    "---",
+    "title: 'High-Quality Pooled Comparisons: PF Category x Intervention Description Code'",
+    "output:",
+    "  html_document:",
+    "    self_contained: true",
+    "---",
+    "```{r setup, include=FALSE}",
+    "knitr::opts_chunk[['set']](echo = FALSE, message = FALSE, warning = FALSE)",
+    sprintf("res_ls <- readRDS(%s)", encodeString(rds_norm_1L, quote = '"')),
+    "make_dt <- function(tb) {",
+    "  DT::datatable(",
+    "    tb,",
+    "    filter = 'top',",
+    "    extensions = 'Buttons',",
+    "    rownames = FALSE,",
+    "    options = list(",
+    "      pageLength = 25,",
+    "      scrollX = TRUE,",
+    "      dom = 'Bfrtip',",
+    "      buttons = c('copy', 'csv', 'excel', 'colvis')",
+    "    )",
+    "  )",
+    "}",
+    "```",
+    "## 1. Exact PF Category x Intervention Description Code (Australia vs. International)",
+    "```{r}",
+    "make_dt(res_ls[['by_pf_cat_x_intervention_code']])",
+    "```",
+    "## 2. Domain-Expanded PF x Intervention Description Code (Unpacks Multi-Category Arms)",
+    "```{r}",
+    "make_dt(res_ls[['by_pf_domain_x_intervention_code']])",
+    "```",
+    "## 3. By Intervention Description Code Only",
+    "```{r}",
+    "make_dt(res_ls[['by_intervention_code']])",
+    "```"
+  ), rmd_tmp_1L)
+
+  rmarkdown::render(
+    input             = rmd_tmp_1L,
+    output_file       = out_abs_1L,
+    intermediates_dir = tempdir(),
+    quiet             = TRUE
+  )
+  invisible(html_out_1L)
+}
+
+#' Write a Named List of Data Frames to Individual CSV Files
+#'
+#' @param tables_ls Named list of data frames or tibbles.
+#' @param out_dir_1L Output directory path.
+#' @param prefix_1L Optional filename prefix.
+#'
+#' @return Invisibly returns a named character vector of written CSV file paths.
+#' @export
+write_named_csv_ls <- function(tables_ls, out_dir_1L, prefix_1L = "") {
+  dir.create(out_dir_1L, recursive = TRUE, showWarnings = FALSE)
+  paths_chr <- vapply(names(tables_ls), function(nm) {
+    fname_1L <- if (nzchar(prefix_1L)) sprintf("%s_%s.csv", prefix_1L, nm) else sprintf("%s.csv", nm)
+    fpath_1L <- file.path(out_dir_1L, fname_1L)
+    readr::write_csv(tables_ls[[nm]], fpath_1L)
+    fpath_1L
+  }, character(1L))
+  invisible(paths_chr)
+}
+
+#' Export Planning Framework Summary CSVs, RDS, and Tabbed Interactive HTML
+#'
+#' @param classified_tb Classified catalogue tibble.
+#' @param config_ls Pipeline configuration list from [make_vc_pipeline_config_ls()].
+#'
+#' @return Invisibly returns a list with `summaries_ls` and `html_path`.
+#' @export
+write_pf_summaries_outputs <- function(classified_tb, config_ls) {
+  if (!requireNamespace("rmarkdown", quietly = TRUE)) {
+    stop("Package 'rmarkdown' is required by write_pf_summaries_outputs().", call. = FALSE)
+  }
+
+  dir.create(config_ls$output_dir_1L_chr, showWarnings = FALSE, recursive = TRUE)
+  summaries_ls <- make_all_pf_summaries_ls(classified_tb)
+
+  base_prefix_1L_chr <- file.path(
+    config_ls$output_dir_1L_chr,
+    paste0(config_ls$batch_id_1L_chr, "_pf_summaries")
+  )
+
+  write_named_csv_ls(
+    tables_ls  = summaries_ls[c("by_pf_cat", "by_pf_subcat", "by_pf_subcat_intervention")],
+    out_dir_1L = config_ls$output_dir_1L_chr,
+    prefix_1L  = paste0(config_ls$batch_id_1L_chr, "_pf_summaries")
+  )
+  write_rds_bundle(summaries_ls, paste0(base_prefix_1L_chr, ".rds"))
+
+  tmp_dir_1L_chr <- tempfile(pattern = "vc_rmd_")
+  dir.create(tmp_dir_1L_chr, recursive = TRUE)
+  on.exit(unlink(tmp_dir_1L_chr, recursive = TRUE, force = TRUE), add = TRUE)
+
+  tmp_data_rds_1L_chr <- file.path(tmp_dir_1L_chr, "summaries.rds")
+  tmp_rmd_1L_chr      <- file.path(tmp_dir_1L_chr, "report.Rmd")
+  tmp_html_1L_chr     <- file.path(tmp_dir_1L_chr, "report.html")
+  saveRDS(summaries_ls, tmp_data_rds_1L_chr)
+
+  rmd_lines_chr <- c(
+    "---",
+    sprintf("title: Value Catalogue Summaries - %s", config_ls$batch_id_1L_chr),
+    "params:",
+    sprintf("  data_rds: %s", normalizePath(tmp_data_rds_1L_chr, winslash = "/", mustWork = FALSE)),
+    "output:",
+    "  html_document:",
+    "    self_contained: true",
+    "    smart: false",
+    "    md_extensions: -smart",
+    "    theme: null",
+    "    highlight: null",
+    "---",
+    "",
+    "```{r setup, include=FALSE}",
+    "knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)",
+    "sum_ls <- readRDS(params$data_rds)",
+    "make_dt <- function(tb) {",
+    "  num_cols_chr <- names(tb)[vapply(tb, is.numeric, logical(1L))]",
+    "  unc_cols_chr <- num_cols_chr[grepl('(uncertain|indeterminate|equivocal|inconclusive|neutral)', num_cols_chr, ignore.case = TRUE)]",
+    "  neg_pat_1L_chr <- '(higher.*cost|cost.*higher|cost.*increas|worse|worsen|declin|negative|neg_|_neg|harm|dominated|(non|not|in)[ _.-]*cost[ _.-]*effective|cost[ _.-]*ineffective|non[ _.-]*ce|not[ _.-]*ce|unfavo)'",
+    "  pos_pat_1L_chr <- '(lower.*cost|cost.*lower|cost.*sav|cost.*decreas|cost.*reduc|better|improv|positive|pos_|_pos|benefit|gain|dominant|cost[ _.-]*effective|favo)'",
+    "  neg_cols_chr <- setdiff(num_cols_chr[grepl(neg_pat_1L_chr, num_cols_chr, ignore.case = TRUE)], unc_cols_chr)",
+    "  pos_cols_chr <- setdiff(num_cols_chr[grepl(pos_pat_1L_chr, num_cols_chr, ignore.case = TRUE)], union(neg_cols_chr, unc_cols_chr))",
+    "  dt_obj <- DT::datatable(",
+    "    tb,",
+    "    filter = 'top',",
+    "    extensions = 'Buttons',",
+    "    options = list(",
+    "      pageLength = 25,",
+    "      deferRender = TRUE,",
+    "      dom = 'Bfrtip',",
+    "      buttons = list('copy', 'csv', 'excel', 'colvis'),",
+    "      scrollX = TRUE",
+    "    ),",
+    "    rownames = FALSE",
+    "  )",
+    "  if (length(pos_cols_chr) > 0L) {",
+    "    dt_obj <- DT::formatStyle(",
+    "      dt_obj,",
+    "      columns = pos_cols_chr,",
+    "      backgroundColor = DT::styleInterval(0, c('transparent', '#dcfce7')),",
+    "      color = DT::styleInterval(0, c('#9ca3af', '#166534')),",
+    "      fontWeight = DT::styleInterval(0, c('normal', '600'))",
+    "    )",
+    "  }",
+    "  if (length(neg_cols_chr) > 0L) {",
+    "    dt_obj <- DT::formatStyle(",
+    "      dt_obj,",
+    "      columns = neg_cols_chr,",
+    "      backgroundColor = DT::styleInterval(0, c('transparent', '#fee2e2')),",
+    "      color = DT::styleInterval(0, c('#9ca3af', '#991b1b')),",
+    "      fontWeight = DT::styleInterval(0, c('normal', '600'))",
+    "    )",
+    "  }",
+    "  dt_obj",
+    "}",
+    "```",
+    "",
+    "<style>",
+    "body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 24px; color: #111827; }",
+    ".subtitle { color: #4b5563; margin-bottom: 16px; }",
+    ".tab-bar { display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid #e5e7eb; padding-bottom: 8px; }",
+    ".tab-btn { padding: 8px 14px; border: 1px solid #d1d5db; background: #f9fafb; border-radius: 6px; cursor: pointer; font-weight: 600; }",
+    ".tab-btn.active { background: #111827; color: #ffffff; border-color: #111827; }",
+    ".tab-panel { visibility: hidden; height: 0; overflow: hidden; }",
+    ".tab-panel.active { visibility: visible; height: auto; overflow: visible; }",
+    "</style>",
+    "<p class=\"subtitle\">Costs &amp; outcomes count statistically significant changes (CI strictly outside 0) vs. uncertain; CE counts reflect CE_Classification.</p>",
+    "<div class=\"tab-bar\">",
+    "  <button type=\"button\" class=\"tab-btn active\" onclick=\"showTab('pf_cat', this)\">1. By PF Category</button>",
+    "  <button type=\"button\" class=\"tab-btn\" onclick=\"showTab('pf_subcat', this)\">2. By PF Cat &amp; Sub-cat</button>",
+    "  <button type=\"button\" class=\"tab-btn\" onclick=\"showTab('pf_interven', this)\">3. By PF Cat, Sub-cat &amp; Intervention</button>",
+    "</div>",
+    "",
+    "<div id=\"pf_cat\" class=\"tab-panel active\">",
+    "<h3>Summary by PF Category</h3>",
+    "",
+    "```{r dt_cat}",
+    "make_dt(sum_ls$by_pf_cat)",
+    "```",
+    "",
+    "</div>",
+    "<div id=\"pf_subcat\" class=\"tab-panel\">",
+    "<h3>Summary by PF Category &amp; Sub-category</h3>",
+    "",
+    "```{r dt_subcat}",
+    "make_dt(sum_ls$by_pf_subcat)",
+    "```",
+    "",
+    "</div>",
+    "<div id=\"pf_interven\" class=\"tab-panel\">",
+    "<h3>Summary by PF Category, Sub-category &amp; Intervention</h3>",
+    "",
+    "```{r dt_interven}",
+    "make_dt(sum_ls$by_pf_subcat_intervention)",
+    "```",
+    "",
+    "</div>",
+    "<script>",
+    "function showTab(tabId, btnEl) {",
+    "  document.querySelectorAll('.tab-panel').forEach(function(el) { el.classList.remove('active'); });",
+    "  document.querySelectorAll('.tab-btn').forEach(function(el) { el.classList.remove('active'); });",
+    "  var activePanel = document.getElementById(tabId);",
+    "  activePanel.classList.add('active');",
+    "  btnEl.classList.add('active');",
+    "  window.dispatchEvent(new Event('resize'));",
+    "  if (window.jQuery && jQuery.fn.dataTable) {",
+    "    jQuery.fn.dataTable.tables({ visible: true, api: true }).columns.adjust().draw(false);",
+    "  }",
+    "}",
+    "</script>"
+  )
+
+  writeLines(rmd_lines_chr, tmp_rmd_1L_chr)
+
+  rmarkdown::render(
+    input             = tmp_rmd_1L_chr,
+    output_file       = basename(tmp_html_1L_chr),
+    output_dir        = tmp_dir_1L_chr,
+    intermediates_dir = tmp_dir_1L_chr,
+    knit_root_dir     = tmp_dir_1L_chr,
+    quiet             = TRUE,
+    envir             = new.env(parent = globalenv())
+  )
+
+  html_target_1L_chr <- file.path(
+    config_ls$output_dir_1L_chr,
+    paste0(config_ls$batch_id_1L_chr, "_pf_summaries_interactive.html")
+  )
+
+  copied_lgl <- file.copy(from = tmp_html_1L_chr, to = html_target_1L_chr, overwrite = TRUE)
+  if (!isTRUE(copied_lgl) || !file.exists(html_target_1L_chr)) {
+    stop("Failed to copy interactive summary HTML to: ", html_target_1L_chr, call. = FALSE)
+  }
+
+  invisible(list(
+    summaries_ls = summaries_ls,
+    html_path    = html_target_1L_chr
+  ))
+}
+
+#' Save an R Object Bundle to RDS Creating Parent Directories Automatically
+#'
+#' @param obj_ls Any R object or list to serialize.
+#' @param rds_path_1L Target `.rds` file path.
+#'
+#' @return Invisibly returns `rds_path_1L`.
+#' @export
+write_rds_bundle <- function(obj_ls, rds_path_1L) {
+  dir.create(dirname(rds_path_1L), recursive = TRUE, showWarnings = FALSE)
+  saveRDS(obj_ls, rds_path_1L)
+  invisible(rds_path_1L)
+}
+
+#' Save a Self-Contained HTML Widget Safely Across Nested Paths
+#'
+#' Writes via a temporary `.html` file before copying to `file_path_1L` so
+#' Pandoc self-contained bundling succeeds without changing the working directory.
+#'
+#' @param dt_widget An `htmlwidget` object (e.g., from [DT::datatable()]).
+#' @param file_path_1L Destination `.html` file path.
+#' @param title_1L Optional HTML `<title>` passed to [htmlwidgets::saveWidget()].
+#'
+#' @return Invisibly returns normalized `file_path_1L`.
+#' @keywords internal
+write_selfcontained_html <- function(dt_widget, file_path_1L, title_1L = "htmlwidget") {
+  out_dir <- dirname(file_path_1L)
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+  tmp_html_1L <- tempfile(pattern = "compendium_widget_", fileext = ".html")
+  on.exit(unlink(tmp_html_1L, force = TRUE), add = TRUE)
+
+  htmlwidgets::saveWidget(
+    widget        = dt_widget,
+    file          = tmp_html_1L,
+    selfcontained = TRUE,
+    title         = title_1L
+  )
+
+  copied_lgl <- file.copy(from = tmp_html_1L, to = file_path_1L, overwrite = TRUE)
+  if (!isTRUE(copied_lgl) || !file.exists(file_path_1L)) {
+    stop("Failed to write self-contained HTML widget to: ", file_path_1L, call. = FALSE)
+  }
+
+  invisible(normalizePath(file_path_1L, mustWork = FALSE))
+}
+
+#' Build a Colour-Coded DT Datatable for Classified Value Catalogue Tables
+#'
+#' @param report_tb Styled tibble from [make_styled_9col_tb()] or [make_styled_html_tb()].
+#' @param hidden_cols_chr Character vector of helper shading column names to hide.
+#'
+#' @return A configured `DT::datatable` widget.
+#' @keywords internal
+write_styled_catalogue_dt <- function(
+    report_tb,
+    hidden_cols_chr = c(".cost_shade", ".out_shade", ".ce_shade")
+) {
+  hidden_idx_vec <- which(names(report_tb) %in% hidden_cols_chr) - 1L
+  col_defs_ls <- if (length(hidden_idx_vec) > 0L) {
+    list(list(visible = FALSE, targets = hidden_idx_vec))
+  } else {
+    list()
+  }
+
+  DT::datatable(
+    report_tb,
+    filter     = "top",
+    extensions = "Buttons",
+    options    = list(
+      pageLength = 25,
+      dom        = "Bfrtip",
+      buttons    = list("copy", "csv", "excel", "colvis"),
+      scrollX    = TRUE,
+      columnDefs = col_defs_ls
+    ),
+    rownames   = FALSE
+  ) %>%
+    DT::formatStyle(
+      "Cost",
+      valueColumns    = ".cost_shade",
+      backgroundColor = DT::styleEqual(c("green_high", "red_high", "none"), c("#bbf7d0", "#fecaca", NA)),
+      color           = DT::styleEqual(c("green_high", "red_high", "none"), c("#14532d", "#7f1d1d", NA)),
+      fontWeight      = DT::styleEqual(c("green_high", "red_high", "none"), c("600", "600", "400"))
+    ) %>%
+    DT::formatStyle(
+      "Outcome",
+      valueColumns    = ".out_shade",
+      backgroundColor = DT::styleEqual(c("green_high", "red_high", "none"), c("#bbf7d0", "#fecaca", NA)),
+      color           = DT::styleEqual(c("green_high", "red_high", "none"), c("#14532d", "#7f1d1d", NA)),
+      fontWeight      = DT::styleEqual(c("green_high", "red_high", "none"), c("600", "600", "400"))
+    ) %>%
+    DT::formatStyle(
+      "Cost_Effectiveness_Result",
+      valueColumns    = ".ce_shade",
+      backgroundColor = DT::styleEqual(
+        c("green_high", "green_mod", "red_high", "red_mod", "none"),
+        c("#bbf7d0", "#dcfce7", "#fecaca", "#fee2e2", NA)
+      ),
+      color           = DT::styleEqual(
+        c("green_high", "green_mod", "red_high", "red_mod", "none"),
+        c("#14532d", "#166534", "#7f1d1d", "#991b1b", NA)
+      ),
+      fontWeight      = DT::styleEqual(
+        c("green_high", "green_mod", "red_high", "red_mod", "none"),
+        c("700", "600", "700", "500", "400")
+      )
+    )
+}
+
+#' Export Full Value Catalogue Pipeline CSV, RDS, HTML, and PF Summary Deliverables
+#'
+#' @param classified_tb Classified catalogue tibble.
+#' @param summary_tb Summary counts tibble.
+#' @param config_ls Pipeline configuration list from [make_vc_pipeline_config_ls()].
+#'
+#' @return Invisibly returns the main catalogue HTML path with attributes
+#'   `pf_summaries_html_path` and `pf_summaries_ls`.
+#' @export
+write_vc_pipeline_outputs <- function(classified_tb, summary_tb, config_ls) {
+  export_tb <- make_export_catalogue_tb(classified_tb)
+
+  write_ce_classified_out(
+    classified_tb  = export_tb,
+    summary_tb     = summary_tb,
+    out_dir_1L_chr = config_ls$output_dir_1L_chr,
+    prefix_1L_chr  = paste0(config_ls$export_prefix_1L_chr, "_", config_ls$batch_id_1L_chr)
+  )
+
+  report_tb <- make_styled_html_tb(classified_tb)
+  dt_widget <- write_styled_catalogue_dt(
+    report_tb       = report_tb,
+    hidden_cols_chr = c(".cost_shade", ".out_shade", ".ce_shade")
+  )
+
+  html_path_1L_chr <- file.path(
+    config_ls$output_dir_1L_chr,
+    paste0(config_ls$batch_id_1L_chr, "_", config_ls$html_file_name_1L_chr)
+  )
+  write_selfcontained_html(dt_widget = dt_widget, file_path_1L = html_path_1L_chr)
+
+  pf_summaries_out_ls <- write_pf_summaries_outputs(
+    classified_tb = classified_tb,
+    config_ls     = config_ls
+  )
+
+  invisible(structure(
+    html_path_1L_chr,
+    pf_summaries_html_path = pf_summaries_out_ls$html_path,
+    pf_summaries_ls        = pf_summaries_out_ls$summaries_ls
+  ))
+}
+
+#' Write Standalone Interactive Visual QA Comparison HTML Report
+#'
+#' @param visual_compare_tb Visual comparison tibble from [make_visual_compare_tb()].
+#' @param file_path_chr Destination `.html` file path.
+#' @param target_currency_chr Target currency code shown in the banner and title.
+#' @param target_price_year_int Target price year shown in the banner and title.
+#' @param open_browser_lgl Logical scalar; if `TRUE`, opens the saved HTML file in a browser.
+#'
+#' @return Invisibly returns the normalized output file path.
+#' @export
+write_visual_compare_html <- function(
+    visual_compare_tb,
+    file_path_chr         = "visual_compare_interactive.html",
+    target_currency_chr   = "AUD",
+    target_price_year_int = 2024L,
+    open_browser_lgl      = TRUE
+) {
+  vc_dt <- make_visual_compare_dt(
+    visual_compare_tb     = visual_compare_tb,
+    include_guide_lgl     = TRUE,
+    target_currency_chr   = target_currency_chr,
+    target_price_year_int = target_price_year_int
+  )
+
+  full_path <- write_selfcontained_html(
+    dt_widget    = vc_dt,
+    file_path_1L = file_path_chr,
+    title_1L     = sprintf("HE Extraction & Harmonisation Visual QA (%d %s)", target_price_year_int, target_currency_chr)
+  )
+
+  message("Saved standalone interactive QA report to: ", full_path)
+  if (isTRUE(open_browser_lgl)) utils::browseURL(full_path)
+  invisible(full_path)
+}

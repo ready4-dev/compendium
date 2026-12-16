@@ -1,4 +1,4 @@
-url: https://ready4-dev.github.io/<pkg>/
+url: https://ready4-dev.github.io/compendium/
 
 template:
   bootstrap: 5
@@ -17,10 +17,10 @@ navbar:
       text: Vignettes
       menu:
       - text: End-to-End Pipeline & Catalogue Workflow
-        href: articles/<pkg>.html
+        href: articles/compendium.html
     github:
       icon: fab fa-github fa-lg
-      href: https://github.com/ready4-dev/<pkg>/
+      href: https://github.com/ready4-dev/compendium/
 
 reference:
 - title: Add Variables and Classifications
