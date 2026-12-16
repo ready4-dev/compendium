@@ -1,0 +1,61 @@
+url: https://ready4-dev.github.io/<pkg>/
+
+template:
+  bootstrap: 5
+
+home:
+  links:
+  - text: ready4 Framework
+    href: https://www.ready4-dev.com/
+
+navbar:
+  structure:
+    left: [intro, reference, articles, news]
+    right: [search, github]
+  components:
+    articles:
+      text: Vignettes
+      menu:
+      - text: End-to-End Pipeline & Catalogue Workflow
+        href: articles/<pkg>.html
+    github:
+      icon: fab fa-github fa-lg
+      href: https://github.com/ready4-dev/<pkg>/
+
+reference:
+- title: Add Variables and Classifications
+  desc: Functions that append derived economic classifications and metadata columns.
+  contents:
+  - starts_with("add_")
+- title: Retrieve and Parse Components
+  desc: Low-level parsers and lookup getters for costs, outcomes, CIs, and currencies.
+  contents:
+  - starts_with("get_")
+- title: Make Pipeline Objects and Tables
+  desc: Constructors for configs, ontologies, stage outputs, audit tables, and DT widgets.
+  contents:
+  - starts_with("make_")
+- title: Inspect and Print Records
+  desc: Console inspection helpers for paper-level audit triage.
+  contents:
+  - starts_with("print_")
+- title: Read Raw Inputs
+  desc: Functions for ingesting source workbooks and override files.
+  contents:
+  - starts_with("read_")
+- title: Transform and Normalise Data
+  desc: Text expansion, taxonomy harmonisation, unit deduplication, and override application.
+  contents:
+  - starts_with("transform_")
+- title: Update Pipeline Tables
+  desc: Functions that enrich, filter, and harmonise input and catalogue tables.
+  contents:
+  - starts_with("update_")
+- title: Validate Inputs and Outputs
+  desc: Schema checks, cross-sheet parity audits, CI/direction checks, and regression tests.
+  contents:
+  - starts_with("validate_")
+- title: Write Reports and Bundles
+  desc: Exporters for CSV/RDS bundles, interactive DT HTML reports, and EAG menus.
+  contents:
+  - starts_with("write_")

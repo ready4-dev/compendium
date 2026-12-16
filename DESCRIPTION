@@ -1,0 +1,40 @@
+Package: compendium
+Title: Health Economic Evidence Extraction, Harmonisation, and Value Catalogue Tools
+Version: 0.0.0.9000
+Authors@R:
+    person("Matthew", "Hamilton", , "matthew.hamilton1@monash.edu", role = c("aut", "cre"),
+    comment = c(ORCID = "0000-0001-7407-9194"))
+Description: Extracts, validates, harmonises (via CPI and PPP macroeconomic indices),
+    and summarises health economic evaluation evidence into interactive quality-assurance
+    reports and structured intervention catalogues.
+License: GPL-3
+URL: https://ready4-dev.github.io/compendium/, https://github.com/ready4-dev/compendium
+BugReports: https://github.com/ready4-dev/compendium/issues
+Depends:
+    R (>= 4.1.0)
+Imports:
+    dplyr,
+    DT,
+    htmltools,
+    htmlwidgets,
+    magrittr,
+    purrr,
+    readr,
+    readxl,
+    rlang,
+    stats,
+    stringr,
+    tibble,
+    tidyr,
+    tidyselect,
+    utils
+Suggests:
+    knitr,
+    officer,
+    pkgdown,
+    rmarkdown,
+    testthat (>= 3.0.0),
+    xml2
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.2
