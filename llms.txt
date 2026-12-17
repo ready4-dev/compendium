@@ -375,6 +375,9 @@ application.
 - [`transform_to_expand_perspectives()`](https://ready4-dev.github.io/compendium/reference/transform_to_expand_perspectives.md)
   : Expand Multi-Perspective Result Blocks Into Separate Rows
 
+- [`transform_to_expand_pf_tokens()`](https://ready4-dev.github.io/compendium/reference/transform_to_expand_pf_tokens.md)
+  : Expand Planning Framework tokens dataset
+
 - [`transform_to_expand_result_dimensions()`](https://ready4-dev.github.io/compendium/reference/transform_to_expand_result_dimensions.md)
   : Expand Semicolon-Delimited Outcome Dimensions Into Separate Rows
 
