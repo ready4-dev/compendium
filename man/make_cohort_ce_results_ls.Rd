@@ -7,7 +7,14 @@
 make_cohort_ce_results_ls(
   cohort_1L_chr,
   ingested_ls,
-  export_html_1L_lgl = (cohort_1L_chr == "Australia")
+  export_html_1L_lgl = (cohort_1L_chr == "Australia"),
+  grain_cols_chr = NULL,
+  perspective_priority_chr = c("Healthcare", "Payer", "Societal"),
+  exclude_interventions_chr = if (cohort_1L_chr == "Australia") "Neuromodulation" else
+    character(0),
+  exclude_qa_pattern_1L_chr = NULL,
+  include_reviewer_ce_1L_lgl = TRUE,
+  reviewer_ce_cols_chr = c("CE_Code_Raw", "CE_Effective_Raw")
 )
 }
 \arguments{
@@ -16,6 +23,18 @@ make_cohort_ce_results_ls(
 \item{ingested_ls}{Named list of ingested EAG workbook sheets and metadata.}
 
 \item{export_html_1L_lgl}{Logical scalar; whether to write standalone HTML tables for the cohort bundle.}
+
+\item{grain_cols_chr}{Character vector specifying the columns that define the grain the represent a unique strata.}
+
+\item{perspective_priority_chr}{Perspective priority sequence.}
+
+\item{exclude_interventions_chr}{Intervention categories to drop from the dataset.}
+
+\item{exclude_qa_pattern_1L_chr}{Pattern defining QA flags that trigger record exclusions.}
+
+\item{include_reviewer_ce_1L_lgl}{Logical, use reviewer assessments of cost-effectiveness where available,}
+
+\item{reviewer_ce_cols_chr}{Character vector specifying the columns that define reviewer assessments of cost-effectiveness.}
 }
 \value{
 Named list containing cleaned data, classified comparisons, and summary tables for the cohort.

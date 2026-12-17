@@ -4,7 +4,12 @@
 \alias{update_to_clean_filtered_catalogue_tb}
 \title{Filter and Prepare Value Catalogue Rows by Perspective, Completeness, and QA}
 \usage{
-update_to_clean_filtered_catalogue_tb(joined_tb, pipe_res_ls, config_ls)
+update_to_clean_filtered_catalogue_tb(
+  joined_tb,
+  pipe_res_ls,
+  config_ls,
+  perspective_priority_chr = c("Healthcare", "Payer", "Societal")
+)
 }
 \arguments{
 \item{joined_tb}{Joined master and metadata tibble.}
@@ -12,6 +17,8 @@ update_to_clean_filtered_catalogue_tb(joined_tb, pipe_res_ls, config_ls)
 \item{pipe_res_ls}{Pipeline results list containing \code{stage4_ls$conversion_audit_tb}.}
 
 \item{config_ls}{Configuration list from \code{\link[=make_vc_pipeline_config_ls]{make_vc_pipeline_config_ls()}}.}
+
+\item{perspective_priority_chr}{Perspective priority sequence.}
 }
 \value{
 Filtered catalogue tibble ready for classification and export.

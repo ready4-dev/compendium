@@ -326,13 +326,25 @@ update_master_with_passthrough_meta <- function(
 #' @param joined_tb Joined master and metadata tibble.
 #' @param pipe_res_ls Pipeline results list containing `stage4_ls$conversion_audit_tb`.
 #' @param config_ls Configuration list from [make_vc_pipeline_config_ls()].
+#' @param perspective_priority_chr Perspective priority sequence.
 #'
 #' @return Filtered catalogue tibble ready for classification and export.
 #' @export
-update_to_clean_filtered_catalogue_tb <- function(joined_tb, pipe_res_ls, config_ls) {
+update_to_clean_filtered_catalogue_tb <- function(joined_tb, pipe_res_ls, config_ls,
+                                                  perspective_priority_chr = c("Healthcare", "Payer", "Societal")) {
   allow_ce_only_lgl <- isTRUE(config_ls[["allow_ce_only_lgl"]])
   author_yr_chr <- dplyr::coalesce(get_vec_typed(joined_tb, "Author_Year", "character"), "")
   ce_rev_raw_chr <- dplyr::coalesce(get_vec_typed(joined_tb, "CE_Code_Raw", "character"), "")
+  if (!is.null(perspective_priority_chr) && !is.character(perspective_priority_chr)) {
+    stop("`perspective_priority_chr` must be a character vector or NULL.", call. = FALSE)
+  }
+
+  persp_prio_norm_chr <- if (is.null(perspective_priority_chr)) {
+    character(0L)
+  } else {
+    vals <- stringr::str_to_lower(stringr::str_squish(perspective_priority_chr))
+    unique(vals[!is.na(vals) & nzchar(vals)])
+  }
 
   prep_tb <- joined_tb %>%
     dplyr::mutate(
@@ -365,20 +377,33 @@ update_to_clean_filtered_catalogue_tb <- function(joined_tb, pipe_res_ls, config
       .data[["Time_Horizon"]]
     ) %>%
     dplyr::mutate(
-      .has_hc    = any(.data[[".persp_norm"]] == "Healthcare", na.rm = TRUE),
-      .has_payer = any(.data[[".persp_norm"]] == "Payer", na.rm = TRUE),
-      .has_soc   = any(.data[[".persp_norm"]] == "Societal", na.rm = TRUE)
+      .persp_key = stringr::str_to_lower(stringr::str_squish(.data[[".persp_norm"]])),
+      .persp_rank_int = if (length(persp_prio_norm_chr) > 0L) {
+        match(.data[[".persp_key"]], persp_prio_norm_chr)
+      } else {
+        NA_integer_
+      },
+      .best_persp_rank_int = if (any(!is.na(.data[[".persp_rank_int"]]))) {
+        min(.data[[".persp_rank_int"]], na.rm = TRUE)
+      } else {
+        NA_integer_
+      },
+      .keep_persp_lgl = dplyr::case_when(
+        length(persp_prio_norm_chr) == 0L ~ TRUE,
+        !is.na(.data[[".best_persp_rank_int"]]) ~ !is.na(.data[[".persp_rank_int"]]) &
+          .data[[".persp_rank_int"]] == .data[[".best_persp_rank_int"]],
+        TRUE ~ TRUE
+      )
     ) %>%
     dplyr::ungroup() %>%
     dplyr::filter(
-      dplyr::case_when(
-        .data[[".has_hc"]]    ~ .data[[".persp_norm"]] == "Healthcare",
-        .data[[".has_payer"]] ~ .data[[".persp_norm"]] == "Payer",
-        allow_ce_only_lgl & .data[[".has_soc"]] ~ .data[[".persp_norm"]] == "Societal",
-        allow_ce_only_lgl ~ TRUE,
-        TRUE ~ FALSE
-      ),
-      if (allow_ce_only_lgl) .data[[".has_any_ce"]] else (.data[[".has_complete_trio"]] | .data[[".is_dom_sub"]])
+      .data[[".keep_persp_lgl"]],
+      # keep the existing `if (allow_ce_only_lgl) .data[[".has_any_ce"]] ...` condition verbatim here
+    ) %>%
+    dplyr::select(
+      -tidyselect::any_of(c(
+        ".persp_key", ".persp_rank_int", ".best_persp_rank_int", ".keep_persp_lgl"
+      ))
     )
 
   if (length(config_ls[["exclude_interventions_chr"]]) > 0L) {

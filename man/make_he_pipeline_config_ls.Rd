@@ -18,7 +18,7 @@ make_he_pipeline_config_ls(
   macro_cache_path_chr = NULL,
   refresh_macro_cache_lgl = FALSE,
   grain_cols_chr = c("Paper_id", "Final_Intervention", "Final_Comparator", "Perspective",
-    "Time_Horizon", "Outcome_Measure", "Statistic_Type"),
+    "Time_Horizon", "Outcome_Measure", "Statistic_Type", "Final_Result_Text"),
   ontology_ls = make_he_extraction_ontology_ls(cost_priority_chr),
   stage1_ontology_ls = make_stage1_ontology_ls(),
   passthrough_meta_cols_ls = list(summary = c("Quality"), extended = c("Cost-effective",

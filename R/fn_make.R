@@ -405,16 +405,64 @@ make_clean_inter_txt <- function(x_chr) {
 #' @param cohort_1L_chr Scalar character string naming the target cohort (e.g., `"Australia"` or `"International"`).
 #' @param ingested_ls Named list of ingested EAG workbook sheets and metadata.
 #' @param export_html_1L_lgl Logical scalar; whether to write standalone HTML tables for the cohort bundle.
+#' @param grain_cols_chr Character vector specifying the columns that define the grain the represent a unique strata.
+#' @param perspective_priority_chr Perspective priority sequence.
+#' @param exclude_interventions_chr Intervention categories to drop from the dataset.
+#' @param exclude_qa_pattern_1L_chr Pattern defining QA flags that trigger record exclusions.
+#' @param include_reviewer_ce_1L_lgl Logical, use reviewer assessments of cost-effectiveness where available,
+#' @param reviewer_ce_cols_chr Character vector specifying the columns that define reviewer assessments of cost-effectiveness.
 #'
 #' @return Named list containing cleaned data, classified comparisons, and summary tables for the cohort.
 #' @export
-make_cohort_ce_results_ls <- function(cohort_1L_chr,
-                                      ingested_ls,
-                                      export_html_1L_lgl = (cohort_1L_chr == "Australia")) {
+make_cohort_ce_results_ls <- function(
+    cohort_1L_chr,
+    ingested_ls,
+    export_html_1L_lgl          = (cohort_1L_chr == "Australia"),
+    grain_cols_chr              = NULL,
+    perspective_priority_chr    = c("Healthcare", "Payer", "Societal"),
+    exclude_interventions_chr   = if (cohort_1L_chr == "Australia") "Neuromodulation" else character(0),
+    exclude_qa_pattern_1L_chr   = NULL,
+    include_reviewer_ce_1L_lgl  = TRUE,
+    reviewer_ce_cols_chr        = c("CE_Code_Raw", "CE_Effective_Raw")
+) {
   paths_ls <- ingested_ls[["paths_ls"]]
 
+  if (!is.null(exclude_interventions_chr) && !is.character(exclude_interventions_chr)) {
+    stop("`exclude_interventions_chr` must be a character vector or NULL.", call. = FALSE)
+  }
+  eff_exclude_int_chr <- if (is.null(exclude_interventions_chr)) {
+    character(0)
+  } else {
+    unique(exclude_interventions_chr[
+      !is.na(exclude_interventions_chr) & nzchar(trimws(exclude_interventions_chr))
+    ])
+  }
+
+  if (!is.null(exclude_qa_pattern_1L_chr) &&
+      (!is.character(exclude_qa_pattern_1L_chr) || length(exclude_qa_pattern_1L_chr) != 1L)) {
+    stop("`exclude_qa_pattern_1L_chr` must be a single character string (or NA_character_) or NULL.", call. = FALSE)
+  }
+
+  if (!is.logical(include_reviewer_ce_1L_lgl) ||
+      length(include_reviewer_ce_1L_lgl) != 1L ||
+      is.na(include_reviewer_ce_1L_lgl)) {
+    stop("`include_reviewer_ce_1L_lgl` must be TRUE or FALSE.", call. = FALSE)
+  }
+
+  if (!is.null(reviewer_ce_cols_chr) && !is.character(reviewer_ce_cols_chr)) {
+    stop("`reviewer_ce_cols_chr` must be a character vector or NULL.", call. = FALSE)
+  }
+  eff_reviewer_cols_chr <- if (is.null(reviewer_ce_cols_chr)) {
+    character(0)
+  } else {
+    unique(reviewer_ce_cols_chr[
+      !is.na(reviewer_ce_cols_chr) & nzchar(trimws(reviewer_ce_cols_chr))
+    ])
+  }
+  target_rev_chr <- unique(c(eff_reviewer_cols_chr, "CE_Code_Reviewer"))
+
   if (cohort_1L_chr == "Australia") {
-    cfg_ls <- make_vc_pipeline_config_ls(
+    vc_args_ls <- list(
       batch_id_1L_chr           = "37_aus_baseline",
       input_dir_1L_chr          = paths_ls[["input_dir_1L"]],
       output_dir_1L_chr         = paths_ls[["aus_out_dir_1L"]],
@@ -422,19 +470,45 @@ make_cohort_ce_results_ls <- function(cohort_1L_chr,
       sheet_names_chr           = c(summary = "DE_AUS", extended = NA_character_),
       macro_cache_path_1L_chr   = paths_ls[["macro_cache_1L"]],
       qa_overrides_tb           = ingested_ls[["qa_overrides_37_tb"]],
-      exclude_interventions_chr = "Neuromodulation"
+      exclude_interventions_chr = eff_exclude_int_chr
     )
-    raw_ls   <- get_raw_ce_inputs_ls(cfg_ls)
-    he_cfg   <- make_he_pipeline_config_ls(
-      extraction_scope_chr    = "full",
-      macro_cache_path_chr    = cfg_ls[["macro_cache_path_1L_chr"]],
-      stage1_ontology_ls      = make_stage1_ontology_ls(outcome_grammar_paper_ids_ls = list()),
-      ce_source_overrides_tb  = NULL,
-      qa_overrides_tb         = cfg_ls[["qa_overrides_tb"]],
-      study_meta_overrides_tb = NULL
+    if (!is.null(exclude_qa_pattern_1L_chr)) {
+      vc_args_ls[["exclude_qa_pattern_1L_chr"]] <- exclude_qa_pattern_1L_chr
+    }
+    cfg_ls <- do.call(make_vc_pipeline_config_ls, vc_args_ls)
+
+    raw_ls <- get_raw_ce_inputs_ls(cfg_ls)
+
+    aus_passthrough_ls <- list(
+      summary  = c("Quality"),
+      extended = c("Cost-effective", "Type_of_EE", "No. intervention evaluated")
     )
-    qa_html_1L  <- file.path(cfg_ls[["output_dir_1L_chr"]], "qa_visual_compare.html")
-    class_tb    <- ingested_ls[["aus_classifications_tb"]]
+    if (include_reviewer_ce_1L_lgl) {
+      rev_sum_chr <- if (!is.null(raw_ls[["summary"]])) {
+        intersect(target_rev_chr, names(raw_ls[["summary"]]))
+      } else {
+        character(0)
+      }
+      rev_ext_chr <- if (!is.null(raw_ls[["extended"]])) {
+        intersect(target_rev_chr, names(raw_ls[["extended"]]))
+      } else {
+        character(0)
+      }
+      aus_passthrough_ls[["summary"]]  <- unique(c(aus_passthrough_ls[["summary"]], rev_sum_chr))
+      aus_passthrough_ls[["extended"]] <- unique(c(aus_passthrough_ls[["extended"]], rev_ext_chr))
+    }
+
+    he_cfg <- make_he_pipeline_config_ls(
+      extraction_scope_chr     = "full",
+      macro_cache_path_chr     = cfg_ls[["macro_cache_path_1L_chr"]],
+      stage1_ontology_ls       = make_stage1_ontology_ls(outcome_grammar_paper_ids_ls = list()),
+      passthrough_meta_cols_ls = aus_passthrough_ls,
+      ce_source_overrides_tb   = NULL,
+      qa_overrides_tb          = cfg_ls[["qa_overrides_tb"]],
+      study_meta_overrides_tb  = NULL
+    )
+    qa_html_1L <- file.path(cfg_ls[["output_dir_1L_chr"]], "qa_visual_compare.html")
+    class_tb   <- ingested_ls[["aus_classifications_tb"]]
   } else {
     cfg_ls <- make_vc_pipeline_config_ls(
       batch_id_1L_chr           = "intl_471_2024aud",
@@ -444,27 +518,44 @@ make_cohort_ce_results_ls <- function(cohort_1L_chr,
       sheet_names_chr           = c(summary = NA_character_, extended = NA_character_),
       macro_cache_path_1L_chr   = paths_ls[["macro_cache_1L"]],
       qa_overrides_tb           = NULL,
-      exclude_interventions_chr = character(0),
-      exclude_qa_pattern_1L_chr = "IMPLAUSIBLE"
+      exclude_interventions_chr = eff_exclude_int_chr,
+      exclude_qa_pattern_1L_chr = if (is.null(exclude_qa_pattern_1L_chr)) "IMPLAUSIBLE" else exclude_qa_pattern_1L_chr
     )
     cfg_ls[["allow_ce_only_lgl"]] <- TRUE
     raw_ls <- update_intl_raw_ls(ingested_ls[["intl_summary_tb"]], ingested_ls[["intl_extended_tb"]])
+
+    intl_sum_meta_chr <- c(
+      "Quality", "Cost_Components",
+      "CE_Code_Raw", "CE_Effective_Raw", "EAG_PF_Fallback_Chr",
+      "Raw_Extended_Results_Text", ".summary_row_id"
+    )
+    if (include_reviewer_ce_1L_lgl && !is.null(raw_ls[["summary"]])) {
+      intl_sum_meta_chr <- unique(c(
+        intl_sum_meta_chr,
+        intersect(target_rev_chr, names(raw_ls[["summary"]]))
+      ))
+    }
+
     he_cfg <- make_he_pipeline_config_ls(
       extraction_scope_chr      = "ce_only",
       adjust_unconverted_ce_lgl = FALSE,
       macro_cache_path_chr      = cfg_ls[["macro_cache_path_1L_chr"]],
       stage1_ontology_ls        = make_stage1_ontology_ls(outcome_grammar_paper_ids_ls = list()),
       passthrough_meta_cols_ls  = list(
-        summary  = c(
-          "Quality", "Cost_Components",
-          "CE_Code_Raw", "CE_Effective_Raw", "EAG_PF_Fallback_Chr",
-          "Raw_Extended_Results_Text", ".summary_row_id"
-        ),
+        summary  = intl_sum_meta_chr,
         extended = character(0)
       )
     )
     qa_html_1L <- NULL
     class_tb   <- ingested_ls[["int_classifications_tb"]]
+  }
+
+  if (!is.null(grain_cols_chr)) {
+    he_cfg[["grain_cols_chr"]] <- unique(grain_cols_chr)
+  } else if (cohort_1L_chr == "International") {
+    he_cfg[["grain_cols_chr"]] <- union(he_cfg[["grain_cols_chr"]], "Final_Result_Text")
+  } else {
+    he_cfg[["grain_cols_chr"]] <- setdiff(he_cfg[["grain_cols_chr"]], "Final_Result_Text")
   }
 
   pipe_ls <- make_he_pipeline_results_ls(
@@ -494,7 +585,11 @@ make_cohort_ce_results_ls <- function(cohort_1L_chr,
   }
 
   clean_tb <- joined_tb %>%
-    update_to_clean_filtered_catalogue_tb(pipe_res_ls = pipe_ls, config_ls = cfg_ls) %>%
+    update_to_clean_filtered_catalogue_tb(
+      pipe_res_ls              = pipe_ls,
+      config_ls                = cfg_ls,
+      perspective_priority_chr = perspective_priority_chr
+    ) %>%
     make_ce_ready_input_tb()
 
   if (cohort_1L_chr == "International") {
@@ -509,22 +604,48 @@ make_cohort_ce_results_ls <- function(cohort_1L_chr,
     prob_cut_1L_dbl   = cfg_ls[["prob_cut_1L_dbl"]]
   )
 
-  if (cohort_1L_chr == "International") {
-    classified_tb <- classified_tb %>%
-      dplyr::group_by(.data[["Paper_id"]], .data[[".summary_row_id"]]) %>%
-      dplyr::mutate(.arm_item_idx = dplyr::row_number()) %>%
-      dplyr::ungroup() %>%
-      dplyr::mutate(
-        CE_Classification_Algo       = .data[["CE_Classification"]],
-        CE_Needs_Escalation_Algo_lgl = .data[["CE_Needs_Escalation_lgl"]],
-        CE_Code_Reviewer             = dplyr::coalesce(
-          transform_reviewer_ce(.data[["CE_Code_Raw"]], .data[[".arm_item_idx"]]),
-          transform_reviewer_ce(.data[["CE_Effective_Raw"]], .data[[".arm_item_idx"]])
-        ),
-        CE_Classification            = dplyr::coalesce(.data[["CE_Code_Reviewer"]], .data[["CE_Classification_Algo"]]),
-        CE_Needs_Escalation_lgl      = .data[["CE_Classification"]] == "Uncertain",
-        CE_Algo_Matches_Reviewer_lgl = .data[["CE_Classification"]] == .data[["CE_Classification_Algo"]]
-      )
+  if (include_reviewer_ce_1L_lgl) {
+    raw_rev_present_chr <- intersect(eff_reviewer_cols_chr, names(classified_tb))
+    has_direct_rev_lgl  <- "CE_Code_Reviewer" %in% names(classified_tb) &&
+      !("CE_Code_Reviewer" %in% eff_reviewer_cols_chr)
+
+    if (length(raw_rev_present_chr) > 0L || has_direct_rev_lgl) {
+      grp_cols_chr <- intersect(c("Paper_id", ".summary_row_id"), names(classified_tb))
+      if (length(grp_cols_chr) > 0L) {
+        classified_tb <- classified_tb %>%
+          dplyr::group_by(dplyr::across(dplyr::all_of(grp_cols_chr))) %>%
+          dplyr::mutate(.arm_item_idx = dplyr::row_number()) %>%
+          dplyr::ungroup()
+      } else {
+        classified_tb <- classified_tb %>%
+          dplyr::mutate(.arm_item_idx = dplyr::row_number())
+      }
+
+      parsed_rev_ls <- lapply(raw_rev_present_chr, function(col_nm) {
+        transform_reviewer_ce(classified_tb[[col_nm]], classified_tb[[".arm_item_idx"]])
+      })
+      if (has_direct_rev_lgl) {
+        direct_chr <- as.character(classified_tb[["CE_Code_Reviewer"]])
+        direct_chr[!is.na(direct_chr) & !nzchar(trimws(direct_chr))] <- NA_character_
+        parsed_rev_ls <- c(list(direct_chr), parsed_rev_ls)
+      }
+
+      ce_code_rev_chr <- if (length(parsed_rev_ls) == 1L) {
+        parsed_rev_ls[[1L]]
+      } else {
+        do.call(dplyr::coalesce, parsed_rev_ls)
+      }
+
+      classified_tb <- classified_tb %>%
+        dplyr::mutate(
+          CE_Classification_Algo       = .data[["CE_Classification"]],
+          CE_Needs_Escalation_Algo_lgl = .data[["CE_Needs_Escalation_lgl"]],
+          CE_Code_Reviewer             = ce_code_rev_chr,
+          CE_Classification            = dplyr::coalesce(.data[["CE_Code_Reviewer"]], .data[["CE_Classification_Algo"]]),
+          CE_Needs_Escalation_lgl      = .data[["CE_Classification"]] == "Uncertain",
+          CE_Algo_Matches_Reviewer_lgl = .data[["CE_Classification"]] == .data[["CE_Classification_Algo"]]
+        )
+    }
   }
 
   summary_tb <- make_ce_summary_tb(classified_tb)
