@@ -46,7 +46,14 @@
     <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">make_cohort_ce_results_ls</span><span class="op">(</span></span>
 <span>  <span class="va">cohort_1L_chr</span>,</span>
 <span>  <span class="va">ingested_ls</span>,</span>
-<span>  export_html_1L_lgl <span class="op">=</span> <span class="op">(</span><span class="va">cohort_1L_chr</span> <span class="op">==</span> <span class="st">"Australia"</span><span class="op">)</span></span>
+<span>  export_html_1L_lgl <span class="op">=</span> <span class="op">(</span><span class="va">cohort_1L_chr</span> <span class="op">==</span> <span class="st">"Australia"</span><span class="op">)</span>,</span>
+<span>  grain_cols_chr <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  perspective_priority_chr <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"Healthcare"</span>, <span class="st">"Payer"</span>, <span class="st">"Societal"</span><span class="op">)</span>,</span>
+<span>  exclude_interventions_chr <span class="op">=</span> <span class="kw">if</span> <span class="op">(</span><span class="va">cohort_1L_chr</span> <span class="op">==</span> <span class="st">"Australia"</span><span class="op">)</span> <span class="st">"Neuromodulation"</span> <span class="kw">else</span></span>
+<span>    <span class="fu"><a href="https://rdrr.io/r/base/character.html" class="external-link">character</a></span><span class="op">(</span><span class="fl">0</span><span class="op">)</span>,</span>
+<span>  exclude_qa_pattern_1L_chr <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  include_reviewer_ce_1L_lgl <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  reviewer_ce_cols_chr <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"CE_Code_Raw"</span>, <span class="st">"CE_Effective_Raw"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -64,6 +71,30 @@
 
 <dt id="arg-export-html-l-lgl">export_html_1L_lgl<a class="anchor" aria-label="anchor" href="#arg-export-html-l-lgl"></a></dt>
 <dd><p>Logical scalar; whether to write standalone HTML tables for the cohort bundle.</p></dd>
+
+
+<dt id="arg-grain-cols-chr">grain_cols_chr<a class="anchor" aria-label="anchor" href="#arg-grain-cols-chr"></a></dt>
+<dd><p>Character vector specifying the columns that define the grain the represent a unique strata.</p></dd>
+
+
+<dt id="arg-perspective-priority-chr">perspective_priority_chr<a class="anchor" aria-label="anchor" href="#arg-perspective-priority-chr"></a></dt>
+<dd><p>Perspective priority sequence.</p></dd>
+
+
+<dt id="arg-exclude-interventions-chr">exclude_interventions_chr<a class="anchor" aria-label="anchor" href="#arg-exclude-interventions-chr"></a></dt>
+<dd><p>Intervention categories to drop from the dataset.</p></dd>
+
+
+<dt id="arg-exclude-qa-pattern-l-chr">exclude_qa_pattern_1L_chr<a class="anchor" aria-label="anchor" href="#arg-exclude-qa-pattern-l-chr"></a></dt>
+<dd><p>Pattern defining QA flags that trigger record exclusions.</p></dd>
+
+
+<dt id="arg-include-reviewer-ce-l-lgl">include_reviewer_ce_1L_lgl<a class="anchor" aria-label="anchor" href="#arg-include-reviewer-ce-l-lgl"></a></dt>
+<dd><p>Logical, use reviewer assessments of cost-effectiveness where available,</p></dd>
+
+
+<dt id="arg-reviewer-ce-cols-chr">reviewer_ce_cols_chr<a class="anchor" aria-label="anchor" href="#arg-reviewer-ce-cols-chr"></a></dt>
+<dd><p>Character vector specifying the columns that define reviewer assessments of cost-effectiveness.</p></dd>
 
 </dl></div>
     <div class="section level2">

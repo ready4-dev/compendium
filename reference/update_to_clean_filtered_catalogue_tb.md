@@ -8,7 +8,12 @@ audit statuses, and parses author/year display fields.
 ## Usage
 
 ``` r
-update_to_clean_filtered_catalogue_tb(joined_tb, pipe_res_ls, config_ls)
+update_to_clean_filtered_catalogue_tb(
+  joined_tb,
+  pipe_res_ls,
+  config_ls,
+  perspective_priority_chr = c("Healthcare", "Payer", "Societal")
+)
 ```
 
 ## Arguments
@@ -25,6 +30,10 @@ update_to_clean_filtered_catalogue_tb(joined_tb, pipe_res_ls, config_ls)
 
   Configuration list from
   [`make_vc_pipeline_config_ls()`](https://ready4-dev.github.io/compendium/reference/make_vc_pipeline_config_ls.md).
+
+- perspective_priority_chr:
+
+  Perspective priority sequence.
 
 ## Value
 
