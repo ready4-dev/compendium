@@ -1102,7 +1102,7 @@ make_grouped_ce_summary_tb <- function(data_tb, grp_cols_chr) {
     dplyr::group_by(dplyr::across(dplyr::all_of(grp_cols_chr))) %>%
     dplyr::summarise(
       Comparisons                    = dplyr::n(),
-      Papers                         = dplyr::n_distinct(stats::na.omit(get_vec_typed(dplyr::cur_data_all(), "Paper_id", "character"))),
+      Papers                         = dplyr::n_distinct(stats::na.omit(get_vec_typed(dplyr::pick(dplyr::everything()), "Paper_id", "character"))),
       `Cost saving`                  = sum(.data$.cost_saving_lgl, na.rm = TRUE),
       `Cost increasing`              = sum(.data$.cost_inc_lgl, na.rm = TRUE),
       `Uncertain cost impacts`       = sum(.data$.cost_unc_lgl, na.rm = TRUE),
@@ -3219,7 +3219,7 @@ make_pf_summary_level_tb <- function(data_tb, grp_cols_chr) {
     dplyr::group_by(dplyr::across(dplyr::all_of(grp_internal_chr))) %>%
     dplyr::summarise(
       Comparisons              = dplyr::n(),
-      Papers            = dplyr::n_distinct(stats::na.omit(get_vec_typed(dplyr::cur_data_all(), "Paper_id", "character"))),
+      Papers            = dplyr::n_distinct(stats::na.omit(get_vec_typed(dplyr::pick(dplyr::everything()), "Paper_id", "character"))),
       `Cost saving`       = sum(.data$.cost_saving_lgl, na.rm = TRUE),
       `Cost increasing`   = sum(.data$.cost_inc_lgl, na.rm = TRUE),
       `Uncertain cost impacts`   = sum(.data$.cost_unc_lgl, na.rm = TRUE),

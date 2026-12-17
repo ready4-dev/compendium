@@ -1349,6 +1349,25 @@ transform_to_expand_perspectives <- function(
     dplyr::select(-".Perspective", -".Text")
 }
 
+
+#' Expand Planning Framework tokens dataset
+#'
+#' @param tb Data frame or tibble.
+#'
+#' @return Expanded tibble with one row per Planning Framework category.
+#' @export
+transform_to_expand_pf_tokens <- function(tb) {
+  tb %>%
+    dplyr::mutate(
+      Class_PF_Category = dplyr::coalesce(
+        dplyr::na_if(stringr::str_squish(as.character(.data[["Class_PF_Category"]])), ""),
+        "Unspecified"
+      )
+    ) %>%
+    tidyr::separate_rows("Class_PF_Category", sep = "\\s*\\|\\s*") %>%
+    dplyr::mutate(Class_PF_Category = stringr::str_squish(.data[["Class_PF_Category"]]))
+}
+
 #' Expand Semicolon-Delimited Outcome Dimensions Into Separate Rows
 #'
 #' @param .data Data frame or tibble.

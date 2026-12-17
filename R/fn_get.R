@@ -2109,58 +2109,55 @@ get_numeric_result <- function(text_chr) {
   if (is.na(text_chr)) {
     return(list(status = NA_character_, value = NA_real_, scale = NA_character_))
   }
-
   text_chr <- text_chr %>%
-    stringr::str_replace_all(stringr::fixed("\u2212"), "-") %>%
-    stringr::str_replace_all(stringr::fixed("\u2013"), "-") %>%
-    stringr::str_replace_all(stringr::fixed("\u2014"), "-") %>%
+    stringr::str_replace_all(stringr::fixed("−"), "-") %>%
+    stringr::str_replace_all(stringr::fixed("–"), "-") %>%
+    stringr::str_replace_all(stringr::fixed("—"), "-") %>%
     stringr::str_squish()
-
   text_lower_chr <- stringr::str_to_lower(text_chr)
 
   if (stringr::str_detect(text_lower_chr, "\\bdominated\\b")) {
     return(list(status = "Dominated", value = NA_real_, scale = NA_character_))
   }
-
   if (stringr::str_detect(text_lower_chr, "\\bdominant\\b")) {
     return(list(status = "Dominant", value = NA_real_, scale = NA_character_))
   }
 
-  scale_chr <- dplyr::case_when(
-    stringr::str_detect(text_lower_chr, "\\bbillion\\b|\\b[0-9.]+\\s*b\\b|\\$[0-9.]+b\\b") ~ "billion",
-    stringr::str_detect(text_lower_chr, "\\bmillion\\b|\\b[0-9.]+\\s*m\\b|\\$[0-9.]+m\\b") ~ "million",
-    TRUE ~ NA_character_
-  )
+  to_scale <- function(unit_1L) {
+    if (is.na(unit_1L) || !nzchar(unit_1L)) return(NA_character_)
+    u <- tolower(unit_1L)
+    if (u %in% c("billion", "b")) "billion" else if (u %in% c("million", "m")) "million" else NA_character_
+  }
 
-  currency_chr <- stringr::str_extract(
+  curr_m <- stringr::str_match(
     text_chr,
-    "[+-]?(?:AUD\\$|A\\$|USD\\$|\\$)\\s*[0-9,]+(?:\\.[0-9]+)?"
+    "(?i)([+-]?(?:AUD\\$|A\\$|USD\\$|\\$)\\s*[0-9,]+(?:\\.[0-9]+)?)(?:\\s*(billion|million|b|m)(?![a-z]))?"
   )
-
-  if (!is.na(currency_chr)) {
-    value_chr <- currency_chr %>%
-      stringr::str_remove_all("AUD\\$|A\\$|USD\\$|\\$") %>%
-      stringr::str_remove_all(",")
-
+  if (!is.na(curr_m[1L, 1L])) {
+    value_chr <- curr_m[1L, 2L] %>%
+      stringr::str_remove_all("(?i)AUD\\$|A\\$|USD\\$|\\$") %>%
+      stringr::str_remove_all("[,\\s]+")
     return(list(
       status = "Numeric",
       value  = suppressWarnings(as.numeric(value_chr)),
-      scale  = scale_chr
+      scale  = to_scale(curr_m[1L, 3L])
     ))
   }
 
-  number_chr <- stringr::str_extract(text_chr, "[+-]?[0-9,]+(?:\\.[0-9]+)?")
-
-  if (!is.na(number_chr)) {
-    number_chr <- stringr::str_remove_all(number_chr, ",")
+  num_m <- stringr::str_match(
+    text_chr,
+    "(?i)([+-]?[0-9,]+(?:\\.[0-9]+)?)(?:\\s*(billion|million|b|m)(?![a-z]))?"
+  )
+  if (!is.na(num_m[1L, 1L])) {
+    value_chr <- stringr::str_remove_all(num_m[1L, 2L], "[,\\s]+")
     return(list(
       status = "Numeric",
-      value  = suppressWarnings(as.numeric(number_chr)),
-      scale  = scale_chr
+      value  = suppressWarnings(as.numeric(value_chr)),
+      scale  = to_scale(num_m[1L, 3L])
     ))
   }
 
-  list(status = "Unknown", value = NA_real_, scale = scale_chr)
+  list(status = "Unknown", value = NA_real_, scale = NA_character_)
 }
 
 #' Detect Canonical Outcome Measure Label Using Extraction Ontology
