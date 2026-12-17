@@ -412,9 +412,18 @@ get_ce_bounds_from_extended_tb <- function(
     } else if (stringr::str_detect(pre_low, "\\bnon[- ]?inferior(?:ity)?\\b|no\\s+(?:statistically\\s+)?significant\\s+differences?|\\bcost[- ]?neutral\\b|\\bequivalen(?:t|ce)\\b")) {
       pt_val <- NA_real_
       pt_st  <- "Similar"
-    } else {
+    } else if (stringr::str_detect(
+      stringr::str_squish(pre_low),
+      "^(?:(?:icer|icur|bcr|roi|inmb|nmb)\\s*[:=\\-–—]?\\s*)?(?:nr|not\\s+reported|n\\.?/?a\\.?)(?![a-z])"
+    )) {
+      pt_val <- NA_real_
+      pt_st <- NA_character_
+    }
+    else {
       pt_val <- get_scaled_number_dbl(pre_ci)
-      pt_st  <- if (!is.na(pt_val)) "Numeric" else NA_character_
+      pt_st <- if (!is.na(pt_val))
+        "Numeric"
+      else NA_character_
     }
 
     if (identical(pt_st, "Numeric") && identical(ci_ls$lo_st, "Numeric") && identical(ci_ls$hi_st, "Numeric")) {
@@ -2116,11 +2125,28 @@ get_numeric_result <- function(text_chr) {
     stringr::str_squish()
   text_lower_chr <- stringr::str_to_lower(text_chr)
 
-  if (stringr::str_detect(text_lower_chr, "\\bdominated\\b")) {
-    return(list(status = "Dominated", value = NA_real_, scale = NA_character_))
+  if (stringr::str_detect(text_lower_chr, "^(?:nr|not\\s+reported|n\\.?/?a\\.?)(?![a-z])")) {
+    return(list(status = "Unknown", value = NA_real_, scale = NA_character_))
   }
-  if (stringr::str_detect(text_lower_chr, "\\bdominant\\b")) {
-    return(list(status = "Dominant", value = NA_real_, scale = NA_character_))
+
+  status_scan_chr <- text_lower_chr %>%
+    stringr::str_replace_all("\\bnon[-\\s]+dominated\\b", " ") %>%
+    stringr::str_replace_all("\\*\\s*dominated\\s+strateg(?:y|ies)\\b", " ") %>%
+    stringr::str_replace_all(
+      "\\b\\d+(?:\\.\\d+)?\\s*%\\s*(?:chance|prob(?:ability)?(?:\\s+of\\s+(?:being|becoming))?)?\\s*(?:dominant|dominated)\\b",
+      " "
+    ) %>%
+    stringr::str_squish()
+
+  dom_pos  <- stringr::str_locate(status_scan_chr, "\\bdominant\\b")[1L, 1L]
+  domd_pos <- stringr::str_locate(status_scan_chr, "\\bdominated\\b")[1L, 1L]
+  if (!is.na(dom_pos) || !is.na(domd_pos)) {
+    is_domd <- !is.na(domd_pos) && (is.na(dom_pos) || domd_pos < dom_pos)
+    return(list(
+      status = if (is_domd) "Dominated" else "Dominant",
+      value  = NA_real_,
+      scale  = NA_character_
+    ))
   }
 
   to_scale <- function(unit_1L) {
@@ -2361,6 +2387,76 @@ get_outcome_value <- function(
   parsed_ls$value
 }
 
+get_pattern_b_blocks <- function(text_chr) {
+  if (is.na(text_chr) || !nzchar(stringr::str_squish(text_chr))) {
+    return(tibble::tibble(
+      .Pre_Arm_Nbr   = NA_character_,
+      .Pre_Arm_Label = NA_character_,
+      .Text          = text_chr
+    ))
+  }
+
+  marker_locs_mtx <- stringr::str_locate_all(
+    text_chr,
+    "(?<![A-Za-z0-9])\\([1-9]\\d?\\)\\s+(?=[A-Za-z0-9])"
+  )[[1L]]
+
+  if (nrow(marker_locs_mtx) < 2L) {
+    return(tibble::tibble(
+      .Pre_Arm_Nbr   = NA_character_,
+      .Pre_Arm_Label = NA_character_,
+      .Text          = text_chr
+    ))
+  }
+
+  stat_hdr_pat <- paste0(
+    "(?i)(?:\\b(?:icers?|icurs?|inmb|nmb|roi|bcr)\\b|cost[- ]benefit|net\\s+benefit)",
+    "\\s*(?:\\([^)]{1,45}\\))?(?:\\s+at\\s+[^:]{1,30})?\\s*[=:\\-\u2013\u2014$+\u2212]"
+  )
+
+  n_m <- nrow(marker_locs_mtx)
+  chunk_chr <- character(n_m)
+  nbr_chr   <- character(n_m)
+
+  for (i in seq_len(n_m)) {
+    start_pos <- marker_locs_mtx[i, 2L] + 1L
+    end_pos   <- if (i < n_m) marker_locs_mtx[i + 1L, 1L] - 1L else nchar(text_chr)
+    nbr_chr[i]   <- stringr::str_squish(substr(text_chr, marker_locs_mtx[i, 1L], marker_locs_mtx[i, 2L]))
+    chunk_chr[i] <- stringr::str_squish(substr(text_chr, start_pos, end_pos))
+  }
+
+  has_stat_lgl <- stringr::str_detect(chunk_chr, stat_hdr_pat)
+
+  # Only pre-split true Pattern B (item 1 wraps a stat header AND >=2 items wrap stat headers)
+  if (!isTRUE(has_stat_lgl[1L]) || sum(has_stat_lgl) < 2L) {
+    return(tibble::tibble(
+      .Pre_Arm_Nbr   = NA_character_,
+      .Pre_Arm_Label = NA_character_,
+      .Text          = text_chr
+    ))
+  }
+
+  out_ls <- lapply(seq_len(n_m), function(i) {
+    stat_pos <- stringr::str_locate(chunk_chr[i], stat_hdr_pat)[1L, 1L]
+    if (!is.na(stat_pos) && stat_pos > 1L) {
+      lbl <- stringr::str_squish(substr(chunk_chr[i], 1L, stat_pos - 1L))
+      lbl <- stringr::str_replace(lbl, "[:\\s\u2013\u2014-]+$", "")
+      bdy <- stringr::str_squish(substr(chunk_chr[i], stat_pos, nchar(chunk_chr[i])))
+      if (!nzchar(lbl)) lbl <- NA_character_
+    } else {
+      lbl <- NA_character_
+      bdy <- chunk_chr[i]
+    }
+    tibble::tibble(
+      .Pre_Arm_Nbr   = nbr_chr[i],
+      .Pre_Arm_Label = lbl,
+      .Text          = bdy
+    )
+  })
+
+  dplyr::bind_rows(out_ls)
+}
+
 #' Segment Result Text Into Perspective-Tagged Blocks
 #'
 #' Locates perspective headers from `perspective_patterns_ls`, discards nested
@@ -2583,13 +2679,35 @@ get_result_status <- function(
   text_chr <- stringr::str_squish(text_chr)
   text_lower_chr <- stringr::str_to_lower(text_chr)
 
+  if (stringr::str_detect(text_lower_chr, "^(?:nr|not\\s+reported|n\\.?/?a\\.?)(?![a-z])")) {
+    return("Unknown")
+  }
+
+  status_scan_chr <- text_lower_chr %>%
+    stringr::str_replace_all("\\bnon[-\\s]+dominated\\b", " ") %>%
+    stringr::str_replace_all("\\*\\s*dominated\\s+strateg(?:y|ies)\\b", " ") %>%
+    stringr::str_replace_all(
+      "\\b\\d+(?:\\.\\d+)?\\s*%\\s*(?:chance|prob(?:ability)?(?:\\s+of\\s+(?:being|becoming))?)?\\s*(?:dominant|dominated)\\b",
+      " "
+    ) %>%
+    stringr::str_squish()
+
+  best_status <- NA_character_
+  best_pos    <- Inf
   for (status_chr in names(result_status_patterns_ls)) {
     patterns_chr <- result_status_patterns_ls[[status_chr]]
-    pattern_regex_chr <- paste(patterns_chr, collapse = "|")
-
-    if (stringr::str_detect(text_lower_chr, stringr::regex(pattern_regex_chr, ignore_case = TRUE))) {
-      return(status_chr)
+    pattern_regex_chr <- paste(paste0("\\b(?:", patterns_chr, ")\\b"), collapse = "|")
+    loc <- stringr::str_locate(
+      status_scan_chr,
+      stringr::regex(pattern_regex_chr, ignore_case = TRUE)
+    )
+    if (!is.na(loc[1L, 1L]) && loc[1L, 1L] < best_pos) {
+      best_pos    <- loc[1L, 1L]
+      best_status <- status_chr
     }
+  }
+  if (!is.na(best_status)) {
+    return(best_status)
   }
 
   for (pattern_chr in numeric_patterns_chr) {
@@ -2657,33 +2775,67 @@ get_statistic_blocks <- function(
     ))
   }
 
-  matches_tb <- purrr::imap_dfr(
+  text_lower_chr <- stringr::str_to_lower(text_chr)
+
+  fixed_matches_tb <- purrr::imap_dfr(
     statistic_patterns_ls,
     function(patterns_chr, statistic_chr) {
       purrr::map_dfr(
         patterns_chr,
         function(pattern_chr) {
           locs_mtx <- stringr::str_locate_all(
-            string  = stringr::str_to_lower(text_chr),
+            string  = text_lower_chr,
             pattern = stringr::fixed(stringr::str_to_lower(pattern_chr))
-          )[[1]]
+          )[[1L]]
 
-          if (nrow(locs_mtx) == 0) {
+          if (nrow(locs_mtx) == 0L) {
             return(tibble::tibble())
           }
 
           tibble::tibble(
             Statistic_Type = statistic_chr,
             pattern_chr    = pattern_chr,
-            start_int      = locs_mtx[, 1],
-            end_int        = locs_mtx[, 2]
+            start_int      = locs_mtx[, 1L],
+            end_int        = locs_mtx[, 2L]
           )
         }
       )
     }
   )
 
-  if (nrow(matches_tb) == 0) {
+  # Supplemental regex pass for plural headers (ICERs/ICURs) and parenthesized qualifiers
+  supp_regex_ls <- list(
+    ICER = "(?<![a-z])(?:icers|icurs)(?:\\s*\\([^)]{1,45}\\))?\\s*(?:[=:]|[-–—])",
+    INMB = "(?<![a-z])inmb\\s*\\([^)]{1,45}\\)(?:\\s+at\\s+[^:]{1,30})?\\s*(?:[=:]|[-–—])",
+    NMB  = "(?<![a-z])nmb\\s*\\([^)]{1,45}\\)(?:\\s+at\\s+[^:]{1,30})?\\s*(?:[=:]|[-–—])",
+    BCR  = "(?<![a-z])bcr\\s*\\([^)]{1,45}\\)(?:\\s+at\\s+[^:]{1,30})?\\s*(?:[=:]|[-–—])",
+    ROI  = "(?<![a-z])roi\\s*\\([^)]{1,45}\\)(?:\\s+at\\s+[^:]{1,30})?\\s*(?:[=:]|[-–—])"
+  )
+
+  supp_matches_tb <- purrr::imap_dfr(
+    supp_regex_ls,
+    function(pat_chr, statistic_chr) {
+      locs_mtx <- stringr::str_locate_all(
+        string  = text_chr,
+        pattern = stringr::regex(pat_chr, ignore_case = TRUE)
+      )[[1L]]
+
+      if (nrow(locs_mtx) == 0L) {
+        return(tibble::tibble())
+      }
+
+      tibble::tibble(
+        Statistic_Type = statistic_chr,
+        pattern_chr    = pat_chr,
+        start_int      = locs_mtx[, 1L],
+        end_int        = locs_mtx[, 2L]
+      )
+    }
+  )
+
+  matches_tb <- dplyr::bind_rows(fixed_matches_tb, supp_matches_tb)
+
+  if (nrow(matches_tb) == 0L) {
     if (keep_unmatched_rows_lgl) {
       return(tibble::tibble(
         Statistic_Type    = NA_character_,
@@ -2697,25 +2849,44 @@ get_statistic_blocks <- function(
   matches_tb <- matches_tb %>%
     dplyr::mutate(match_width = .data$end_int - .data$start_int) %>%
     dplyr::group_by(.data$start_int) %>%
-    dplyr::slice_max(.data$match_width, n = 1, with_ties = FALSE) %>%
+    dplyr::slice_max(.data$match_width, n = 1L, with_ties = FALSE) %>%
     dplyr::ungroup() %>%
     dplyr::arrange(.data$start_int)
 
-  out_ls <- vector("list", nrow(matches_tb))
+  out_ls <- list()
+  n_m <- nrow(matches_tb)
+  has_val_or_status_pat <- stringr::regex(
+    "\\d|dominant|dominated|non[-\\s]?inferior|cost[-\\s]?neutral|cost[-\\s]?saving|equivalent|\\bnr\\b|not\\s+reported",
+    ignore_case = TRUE
+  )
 
-  for (i in seq_len(nrow(matches_tb))) {
-    start_pos <- matches_tb$end_int[i] + 1
-    end_pos <- if (i < nrow(matches_tb)) {
-      matches_tb$start_int[i + 1] - 1
+  for (i in seq_len(n_m)) {
+    start_pos <- matches_tb$end_int[i] + 1L
+    end_pos <- if (i < n_m) matches_tb$start_int[i + 1L] - 1L else nchar(text_chr)
+    stat_txt <- if (start_pos <= end_pos) {
+      stringr::str_squish(substr(text_chr, start_pos, end_pos))
     } else {
-      nchar(text_chr)
+      ""
     }
 
-    out_ls[[i]] <- tibble::tibble(
+    # Skip empty/umbrella header stubs immediately followed by another statistic header
+    if (i < n_m && !stringr::str_detect(stat_txt, has_val_or_status_pat)) {
+      next
+    }
+
+    out_ls[[length(out_ls) + 1L]] <- tibble::tibble(
       Statistic_Type    = matches_tb$Statistic_Type[i],
       Statistic_Context = stringr::str_squish(substr(text_chr, matches_tb$start_int[i], matches_tb$end_int[i])),
-      Statistic_Text    = stringr::str_squish(substr(text_chr, start_pos, end_pos))
+      Statistic_Text    = stat_txt
     )
+  }
+
+  if (length(out_ls) == 0L) {
+    return(tibble::tibble(
+      Statistic_Type    = NA_character_,
+      Statistic_Context = NA_character_,
+      Statistic_Text    = stringr::str_squish(text_chr)
+    ))
   }
 
   dplyr::bind_rows(out_ls)
@@ -2775,9 +2946,20 @@ get_study_perspective_blocks <- function(
 get_summary_ce_result_cols <- function(summary_tb) {
   if (is.null(summary_tb) || ncol(summary_tb) == 0L) return(character(0L))
   nms <- names(summary_tb)
+  excl_exact_pat <- "(?i)^(?:raw_extended_results_text|ce_code_raw|ce_effective_raw|ce\\s*code|ce\\s*classification|cost[- ]effective)\\s*$"
+  excl_pref_pat  <- "(?i)^(?:no\\.?\\s+|studies\\s+employed|check\\s+sum)"
+  cands <- nms[
+    !stringr::str_detect(nms, excl_exact_pat) &
+      !stringr::str_detect(nms, excl_pref_pat)
+  ]
+  exact_ce <- cands[stringr::str_detect(
+    cands,
+    "(?i)cost[- ]effect(?:iveness)?\\s+outcomes?|\\bce[-_ ]?(?:results?|outcomes?)\\b"
+  )]
+  if (length(exact_ce) > 0L) return(exact_ce)
   meta_pat <- "(?i)^(?:paper_?id|author|year|title|journal|country|setting|population|target|sample|age|sex|gender|perspective|time_?horizon|horizon|discount|currency|price_?year|intervention|comparator|outcome_?measure|study_?design|model|notes?|comment|source|doi|pmid|url)$"
-  non_meta <- nms[!stringr::str_detect(nms, meta_pat)]
-  ce_cols  <- non_meta[stringr::str_detect(non_meta, "(?i)(?:result|ce|icer|icur|inmb|nmb|roi|cost.?effect)")]
+  non_meta <- cands[!stringr::str_detect(cands, meta_pat)]
+  ce_cols  <- non_meta[stringr::str_detect(non_meta, "(?i)\\b(?:results?|ce|icer|icur|inmb|nmb|roi|bcr)\\b")]
   if (length(ce_cols) > 0L) ce_cols else non_meta[vapply(summary_tb[non_meta], is.character, logical(1L))]
 }
 

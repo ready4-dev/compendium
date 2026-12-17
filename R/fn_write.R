@@ -89,6 +89,9 @@ write_eag_intervention_menu <- function(
     out_opts <- if (ext_1L == "docx") {
       ref_docx_raw <- menu_bundle_ls[["ref_docx_1L"]] %||%
         system.file("rmd/reference.docx", package = "compendium")
+      if (!nzchar(ref_docx_raw)) {
+        ref_docx_raw <- make_landscape_ref_docx(tempfile(fileext = ".docx"))
+      }
       list(reference_docx = normalizePath(ref_docx_raw, winslash = "/", mustWork = TRUE))
     } else {
       list()

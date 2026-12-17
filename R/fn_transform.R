@@ -318,7 +318,15 @@ transform_master_with_ext_cost_outcome_ci <- function(
 
   allow_cost_pt_bf <- backfill_point_estimates_lgl & !cost_non_target_lgl & !is.na(cost_m$Matched_Ext_Point_Estimate)
   allow_out_pt_bf  <- backfill_point_estimates_lgl & !is.na(out_m$Matched_Ext_Point_Estimate)
-  allow_ce_pt_bf   <- backfill_point_estimates_lgl & !ce_non_target_lgl & !is.na(ce_m$Matched_Ext_Point_Estimate)
+  orig_ce_st_chr <- dplyr::coalesce(as.character(work_tb$Cost_Effectiveness_Status), "")
+  ce_ext_is_nr_lgl <- stringr::str_detect(
+    stringr::str_to_lower(stringr::str_squish(dplyr::coalesce(ce_m$Matched_Ext_Line, ""))),
+    "^(?:(?:icer|icur|bcr|roi|inmb|nmb)\\s*[:=\\-–—]?\\s*)?(?:nr|not\\s+reported|n\\.?/?a\\.?)(?![a-z])"
+  )
+  allow_ce_pt_bf <- backfill_point_estimates_lgl & !ce_non_target_lgl &
+    !(orig_ce_st_chr %in% c("Dominant", "Dominated", "Similar")) &
+    !ce_ext_is_nr_lgl &
+    !is.na(ce_m$Matched_Ext_Point_Estimate)
 
   final_cost_pt <- dplyr::if_else(!is.na(orig_cost_num), orig_cost_num, dplyr::if_else(allow_cost_pt_bf, cost_m$Matched_Ext_Point_Estimate, NA_real_))
   final_out_pt  <- dplyr::if_else(!is.na(orig_out_num),  orig_out_num,  dplyr::if_else(allow_out_pt_bf,  out_m$Matched_Ext_Point_Estimate,  NA_real_))
@@ -1309,6 +1317,20 @@ transform_to_expand_numbered_items <- function(
     )
 }
 
+transform_to_expand_pattern_b_arms <- function(.data, source_col) {
+  source_col <- rlang::ensym(source_col)
+
+  .data %>%
+    dplyr::rowwise() %>%
+    dplyr::mutate(
+      .pattern_b_blocks = list(get_pattern_b_blocks(as.character(!!source_col)))
+    ) %>%
+    tidyr::unnest(".pattern_b_blocks") %>%
+    dplyr::ungroup() %>%
+    dplyr::mutate(!!source_col := .data$.Text) %>%
+    dplyr::select(-".Text")
+}
+
 #' Expand Multi-Perspective Result Blocks Into Separate Rows
 #'
 #' Splits `source_col` into perspective-delimited segments via
@@ -1974,14 +1996,25 @@ transform_to_extract_result_value <- function(
     output_col = "Result_Value",
     scale_col  = "Result_Value_Scale"
 ) {
-  source_col <- rlang::ensym(source_col)
-  output_col <- rlang::sym(output_col)
-  scale_col  <- rlang::sym(scale_col)
+  source_col  <- rlang::ensym(source_col)
+  status_col  <- rlang::ensym(status_col)
+  output_col  <- rlang::sym(output_col)
+  scale_col   <- rlang::sym(scale_col)
 
-  values_ls <- purrr::map(
-    dplyr::pull(.data, !!source_col),
-    get_numeric_result
-  )
+  src_vec     <- as.character(dplyr::pull(.data, !!source_col))
+  status_name <- rlang::as_name(status_col)
+  status_vec  <- if (status_name %in% names(.data)) {
+    as.character(dplyr::pull(.data, !!status_col))
+  } else {
+    rep("Numeric", length(src_vec))
+  }
+
+  values_ls <- purrr::map2(src_vec, status_vec, function(txt, st) {
+    if (!is.na(st) && st != "Numeric") {
+      return(list(status = st, value = NA_real_, scale = NA_character_))
+    }
+    get_numeric_result(txt)
+  })
 
   .data %>%
     dplyr::mutate(
@@ -2085,6 +2118,7 @@ transform_to_fill_statistic_type <- function(
         !is.na(!!statistic_col) ~ as.character(!!statistic_col),
         stringr::str_detect(as.character(!!source_col), stringr::regex("ICER", ignore_case = TRUE))      ~ "ICER",
         stringr::str_detect(as.character(!!source_col), stringr::regex("\\bROI\\b", ignore_case = TRUE))  ~ "ROI",
+        stringr::str_detect(as.character(!!source_col), stringr::regex("\\bBCR\\b|benefit[- ]cost\\s+ratio", ignore_case = TRUE)) ~ "BCR",
         stringr::str_detect(as.character(!!source_col), stringr::regex("\\bINMB\\b", ignore_case = TRUE)) ~ "INMB",
         stringr::str_detect(as.character(!!source_col), stringr::regex("\\bNMB\\b", ignore_case = TRUE))  ~ "NMB",
         TRUE ~ NA_character_

@@ -694,7 +694,7 @@ make_eag_menu_bundle_ls <- function(ingested_ls, pooled_analysis_ls, exclude_med
 make_eag_pipeline_paths_ls <- function(path_to_input_1L_chr,
                                        path_to_output_1L_chr,
                                        functions_path_1L_chr = "R/functions.R",
-                                       rmd_template_1L_chr   = "inst/rmd/eag_intervention_menu.Rmd") {
+                                       rmd_template_1L_chr   = NULL) {
   rds_dir_1L <- file.path(path_to_output_1L_chr, "RDS_Bundles")
   list(
     input_dir_1L          = path_to_input_1L_chr,
@@ -709,7 +709,7 @@ make_eag_pipeline_paths_ls <- function(path_to_input_1L_chr,
     effectiveness_1L      = file.path(path_to_input_1L_chr, "Effectiveness", "Effectiveness_Evidence_FINAL.xlsx"),
     nominations_1L        = file.path(path_to_input_1L_chr, "Nominations", "Survey_2_FINAL_CL.xlsx"),
     codebook_1L           = file.path(path_to_input_1L_chr, "Note_and_Codes_FINAL.xlsx"),
-    qa_overrides_37_1L    = file.path(path_to_output_1L_chr, "Aus_37", "qa_overrides_37papers.csv"),
+    qa_overrides_37_1L    = file.path(path_to_input_1L_chr, "Processing", "qa_overrides_37papers.csv"),
     aus_out_dir_1L        = file.path(path_to_output_1L_chr, "Aus_37"),
     intl_out_dir_1L       = file.path(path_to_output_1L_chr, "Intl_471"),
     pooled_out_dir_1L     = file.path(path_to_output_1L_chr, "Pooled_Aus_Intl"),
@@ -1453,7 +1453,8 @@ make_he_pipeline_config_ls <- function(
     refresh_macro_cache_lgl     = FALSE,
     grain_cols_chr              = c(
       "Paper_id", "Final_Intervention", "Final_Comparator",
-      "Perspective", "Time_Horizon", "Outcome_Measure", "Statistic_Type"
+      "Perspective", "Time_Horizon", "Outcome_Measure", "Statistic_Type",
+      "Final_Result_Text"
     ),
     ontology_ls                 = make_he_extraction_ontology_ls(cost_priority_chr),
     stage1_ontology_ls          = make_stage1_ontology_ls(),
@@ -5438,6 +5439,9 @@ make_stage1_master_ls <- function(
       perspective_patterns_ls = ont$perspective_patterns_ls,
       perspective_col         = "Result_Perspective"
     ) %>%
+    transform_to_expand_pattern_b_arms(
+      source_col = CE_Results_Raw
+    ) %>%
     transform_to_expand_ce_statistics(
       source_col            = CE_Results_Raw,
       statistic_patterns_ls = ont$statistic_patterns_ls,
@@ -5506,7 +5510,11 @@ make_stage1_master_ls <- function(
     ) %>%
     transform_to_fill_statistic_type() %>%
     dplyr::mutate(
-      Result_Dimension = dplyr::if_else(.data$Statistic_Type == "ROI", NA_character_, .data$Result_Dimension)
+      Result_Dimension = dplyr::if_else(
+        .data$Statistic_Type %in% c("ROI", "BCR"),
+        NA_character_,
+        .data$Result_Dimension
+      )
     ) %>%
     transform_to_flag_complex_results(
       multi_dimension_patterns_chr = ont$multi_dimension_patterns_chr,
@@ -5517,7 +5525,20 @@ make_stage1_master_ls <- function(
   validate_logical_flags(processed_tb$Needs_Subgroup_Expansion, flag_name_chr = "Needs_Subgroup_Expansion")
 
   processed_tb <- processed_tb %>%
-    transform_to_extract_point_estimate_text(source_col = Dimension_Text, output_col = "Point_Estimate_Text") %>%
+    dplyr::mutate(
+      Dimension_Text = dplyr::if_else(
+        .data$Statistic_Type %in% c("ROI", "BCR") & !is.na(.data$Dimension_Text),
+        stringr::str_squish(stringr::str_remove(
+          .data$Dimension_Text,
+          stringr::regex("\\s+(?:net|cost)\\s+savings?\\s+per\\b.*$", ignore_case = TRUE)
+        )),
+        .data$Dimension_Text
+      )
+    ) %>%
+    transform_to_extract_point_estimate_text(
+      source_col = Dimension_Text,
+      output_col = "Point_Estimate_Text"
+    ) %>%
     transform_to_extract_result_status(
       source_col                = Point_Estimate_Text,
       output_col                = "Result_Status",
@@ -5611,21 +5632,59 @@ make_stage1_master_ls <- function(
     ) %>%
     dplyr::mutate(
       Normalized_Perspective = .data$Final_Perspective,
-      Result_Dimension       = dplyr::if_else(.data$Statistic_Type %in% c("INMB", "NMB", "ROI"), NA_character_, .data$Result_Dimension),
+      CE_Item_Nbr            = dplyr::coalesce(.data$CE_Item_Nbr, .data$.Pre_Arm_Nbr),
+      Intervention_Label     = dplyr::coalesce(.data$Intervention_Label, .data$.Pre_Arm_Label),
+      Final_Result_Text      = dplyr::if_else(
+        !is.na(.data$.Pre_Arm_Label) &
+          !stringr::str_starts(dplyr::coalesce(.data$Final_Result_Text, ""), stringr::fixed(.data$.Pre_Arm_Label)),
+        paste0(.data$.Pre_Arm_Label, ": ", dplyr::coalesce(.data$Final_Result_Text, "")),
+        .data$Final_Result_Text
+      ),
+      Result_Dimension       = dplyr::if_else(.data$Statistic_Type %in% c("INMB", "NMB", "ROI", "BCR"), NA_character_, .data$Result_Dimension),
       Statistic_Type         = dplyr::case_when(
         is.na(.data$Statistic_Type) &
-          dplyr::coalesce(.data$Final_Result_Status, "") %in% c("Numeric", "Dominant", "Dominated", "Similar") &
-          stringr::str_detect(stringr::str_to_upper(dplyr::coalesce(.data$`Evaluation methods`, "")), "\\b(CUA|CEA)\\b") ~ "ICER",
+          dplyr::coalesce(.data$Final_Result_Status, "") %in%
+          c("Numeric", "Dominant", "Dominated", "Similar") &
+          stringr::str_detect(
+            stringr::str_to_upper(dplyr::coalesce(.data$`Evaluation methods`, "")),
+            "\\b(CUA|CEA)\\b"
+          ) ~ "ICER",
         is.na(.data$Statistic_Type) &
-          dplyr::coalesce(.data$Final_Result_Status, "") %in% c("Numeric", "Dominant", "Dominated", "Similar") &
-          stringr::str_detect(stringr::str_to_upper(dplyr::coalesce(.data$`Evaluation methods`, "")), "\\b(CBA|ROI|BCR)\\b") ~ "BCR",
+          dplyr::coalesce(.data$Final_Result_Status, "") %in%
+          c("Numeric", "Dominant", "Dominated", "Similar") &
+          stringr::str_detect(
+            stringr::str_to_upper(dplyr::coalesce(.data$`Evaluation methods`, "")),
+            "\\b(CBA|ROI|BCR)\\b"
+          ) ~ "BCR",
         is.na(.data$Statistic_Type) &
-          dplyr::coalesce(.data$Final_Result_Status, "") %in% c("Numeric", "Dominant", "Dominated", "Similar") &
-          stringr::str_detect(stringr::str_to_upper(dplyr::coalesce(.data$`Evaluation methods`, "")), "\\b(CMA|CCA)\\b") ~ "Qualitative_CE",
+          dplyr::coalesce(.data$Final_Result_Status, "") %in%
+          c("Numeric", "Dominant", "Dominated", "Similar") &
+          stringr::str_detect(
+            stringr::str_to_upper(dplyr::coalesce(.data$`Evaluation methods`, "")),
+            "\\b(CMA|CCA)\\b"
+          ) ~ "Qualitative_CE",
+        is.na(.data$Statistic_Type) &
+          dplyr::coalesce(.data$Final_Result_Status, "") %in%
+          c("Numeric", "Dominant", "Dominated", "Similar") &
+          stringr::str_detect(
+            stringr::str_to_lower(dplyr::coalesce(.data$CE_Pre_Item_Text, .data$Statistic_Text, "")),
+            "\\bcost\\s+per\\b"
+          ) ~ "ICER",
         TRUE ~ .data$Statistic_Type
       )
     ) %>%
-    transform_to_scaled_final_results(scale_multipliers_dbl = ont$scale_multipliers_dbl)
+    transform_to_scaled_final_results(scale_multipliers_dbl = ont$scale_multipliers_dbl) %>%
+    dplyr::mutate(
+      Final_Result_Text = dplyr::if_else(
+        !is.na(.data$.Pre_Arm_Label) &
+          !stringr::str_starts(
+            dplyr::coalesce(.data$Final_Result_Text, ""),
+            stringr::fixed(.data$.Pre_Arm_Label)
+          ),
+        paste0(.data$.Pre_Arm_Label, ": ", dplyr::coalesce(.data$Final_Result_Text, "")),
+        .data$Final_Result_Text
+      )
+    )
 
   # 6. Intervention catalogue & comparison entity linkage
   int_desc_col <- intersect(c("Intervention description", "Intervention", "Intervention_Description"), names(sum_tb))[1L]
@@ -5999,7 +6058,10 @@ make_stage1_ontology_ls <- function(
       "Health sector perspective:", "Health sector:", "Health-care perspective:", "Healthcare:"
     ),
     Payer = c(
-      "Healthcare payer:", "Health-care payer:",
+      "Healthcare payer:",
+      "Health-care payer:",
+      "Payer perspective:",
+      "Payer:",
       "Australian Government (third-party payer of healthcare services)"
     ),
     Societal = c(
@@ -6071,8 +6133,16 @@ make_stage1_ontology_ls <- function(
     statistic_patterns_ls = list(
       ICER = c("ICER =", "ICER:", "ICER - "),
       INMB = c("INMB"),
-      NMB  = c("Incremental NMB:", "NMB ="),
-      ROI  = c("ROI:")
+      NMB  = c(
+        "Incremental NMB:", "NMB =",
+        "Net benefit:", "Net benefit (societal):", "Net benefit (healthcare):"
+      ),
+      ROI  = c("ROI:"),
+      BCR  = c(
+        "BCR =", "BCR:", "BCR - ",
+        "BCR (healthcare):", "BCR (societal):",
+        "Cost-benefit ratio:"
+      )
     ),
     trailing_section_patterns_chr = c("Incremental NMB:", "ICER - "),
     result_dimension_patterns_ls = list(
@@ -6088,7 +6158,19 @@ make_stage1_ontology_ls <- function(
     result_status_patterns_ls = list(
       Dominated = c("dominated"),
       Dominant  = c("dominant", "cost-saving per", "cost saving per"),
-      Similar   = c("no significant difference", "no significant differences", "non-inferior", "noninferior", "equivalent", "equivalence", "cost-neutral", "cost neutral")
+      # Replace Similar inside result_status_patterns_ls (lines [64:66])
+      Similar = c(
+        "no significant difference",
+        "no significant differences",
+        "non-inferior",
+        "noninferior",
+        "non-inferiority",
+        "noninferiority",
+        "equivalent",
+        "equivalence",
+        "cost-neutral",
+        "cost neutral"
+      )
     ),
     numeric_patterns_chr         = c("\\$\\s*[0-9]", "[-−]?[0-9]+(?:\\.[0-9]+)?"),
     multi_dimension_patterns_chr = c("QALY; DALY", "QALY; PSP", "QALY; RELAPSE", "DALY; MDE_DAY"),
