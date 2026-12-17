@@ -401,18 +401,17 @@ update_to_clean_filtered_catalogue_tb <- function(joined_tb, pipe_res_ls, config
     )
     if (length(join_cols_chr) > 0L) {
       flagged_keys_tb <- conv_audit_tb %>%
-        dplyr::filter(
-          .data[["Audit_Status"]] %in% config_ls[["exclude_conv_statuses_chr"]],
-          dplyr::if_all(dplyr::all_of(join_cols_chr), ~ !is.na(.x))
-        ) %>%
+        dplyr::filter(.data[["Audit_Status"]] %in% config_ls[["exclude_conv_statuses_chr"]])
+      if ("Paper_id" %in% join_cols_chr) {
+        flagged_keys_tb <- flagged_keys_tb %>%
+          dplyr::filter(!is.na(.data[["Paper_id"]]))
+      }
+      flagged_keys_tb <- flagged_keys_tb %>%
         dplyr::distinct(dplyr::across(dplyr::all_of(join_cols_chr)))
-
       if (nrow(flagged_keys_tb) > 0L) {
         prep_tb <- dplyr::anti_join(
-          prep_tb,
-          flagged_keys_tb,
-          by = join_cols_chr,
-          na_matches = "never"
+          prep_tb, flagged_keys_tb,
+          by = join_cols_chr, na_matches = "na"
         )
       }
     }
