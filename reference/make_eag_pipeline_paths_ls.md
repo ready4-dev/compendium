@@ -10,7 +10,7 @@ make_eag_pipeline_paths_ls(
   path_to_input_1L_chr,
   path_to_output_1L_chr,
   functions_path_1L_chr = "R/functions.R",
-  rmd_template_1L_chr = "inst/rmd/eag_intervention_menu.Rmd"
+  rmd_template_1L_chr = NULL
 )
 ```
 
