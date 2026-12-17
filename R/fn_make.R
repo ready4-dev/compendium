@@ -4318,20 +4318,42 @@ make_ppp_cpi_harmonised_ls <- function(
 
     # --- B. Cost: Preserve if reviewer-converted; convert if unconverted (full mode only) ---
     cost_pt_src <- if ("Cost_Point_Source" %in% names(m_tb)) dplyr::coalesce(as.character(m_tb$Cost_Point_Source[i]), "") else ""
-    m_orig_cost <- if ("Master_Orig_Cost" %in% names(m_tb))  suppressWarnings(as.numeric(m_tb$Master_Orig_Cost[i]))       else NA_real_
-    ext_c_pt    <- if ("Ext_Matched_Cost" %in% names(m_tb))  suppressWarnings(as.numeric(m_tb$Ext_Matched_Cost[i]))       else NA_real_
+    # --- Replace lines [520:536] (detect QA_Override + stop reading stale Master_Orig_Cost) ---
+    is_qa_override <- identical(cost_pt_src, "QA_Override")
+    override_scale <- if (is_qa_override && "Cost_Override_Scale" %in% names(m_tb)) {
+      tolower(dplyr::coalesce(as.character(m_tb$Cost_Override_Scale[i]), ""))
+    } else {
+      ""
+    }
 
+    m_orig_cost <- if ("Master_Orig_Cost" %in% names(m_tb)) {
+      suppressWarnings(as.numeric(m_tb$Master_Orig_Cost[i]))
+    } else {
+      NA_real_
+    }
+    ext_c_pt <- if ("Ext_Matched_Cost" %in% names(m_tb)) {
+      suppressWarnings(as.numeric(m_tb$Ext_Matched_Cost[i]))
+    } else {
+      NA_real_
+    }
     has_cost_disagree <- stringr::str_detect(row_qa, "COST_MASTER_EXT_DISAGREE|COST_POINT_OUTSIDE_CI")
-    cost_rev_ratio    <- if (!is.na(m_orig_cost) && !is.na(ext_c_pt) && abs(ext_c_pt) > 1e-6) m_orig_cost / ext_c_pt else NA_real_
-    cost_already_converted <- !has_cost_disagree &&
+    cost_rev_ratio <- if (!is.na(m_orig_cost) && !is.na(ext_c_pt) && abs(ext_c_pt) > 1e-06) {
+      m_orig_cost / ext_c_pt
+    } else {
+      NA_real_
+    }
+    cost_already_converted <- !is_qa_override && !has_cost_disagree &&
       !is.na(cost_rev_ratio) && cost_rev_ratio > 0 &&
       abs(cost_rev_ratio - 1) > same_scale_tol_dbl
 
-    if (is_full && cost_already_converted && isTRUE(preserve_reviewer_conversions_lgl)) {
+    if (is_qa_override && identical(override_scale, "target_year")) {
+      row_flgs <- c(row_flgs, "COST_QA_OVERRIDE_TARGET_YEAR")
+    } else if (is_full && cost_already_converted && isTRUE(preserve_reviewer_conversions_lgl)) {
       aud_c <- audit_reviewer_factor(cost_rev_ratio, row_off_trk, row_off_alt, same_cur, extra_tol = 0)
       if (is.na(m_tb$Reviewer_Conversion_Status[i])) m_tb$Reviewer_Conversion_Status[i] <- aud_c$status
       if (!is.na(aud_c$flag)) qa_vec[i] <- append_flag(qa_vec[i], aud_c$flag)
       row_flgs <- c(row_flgs, "COST_PRESERVED_REVIEWER_CONVERSION")
+
       audit_ls[[length(audit_ls) + 1L]] <- tibble::tibble(
         Paper_id = pid, Perspective = persp, Time_Horizon = as.character(m_tb$Time_Horizon[i]),
         Outcome_Measure = as.character(m_tb$Outcome_Measure[i]),
@@ -4369,12 +4391,14 @@ make_ppp_cpi_harmonised_ls <- function(
       }
 
       if (!is.na(raw_pt)) {
-        cost_sign_ok <- is.na(ext_c_pt) || (raw_pt * ext_c_pt >= 0)
+        cost_sign_ok <- is_qa_override || is.na(ext_c_pt) || (raw_pt * ext_c_pt >= 0)
         cost_on_study_year <- can_unlock_blocked ||
           (cost_pt_src == "Extended_Backfill") ||
-          (!is.na(ext_c_pt) && abs(ext_c_pt) > 1e-6 && abs((raw_pt / ext_c_pt) - 1) <= same_scale_tol_dbl) ||
-          (is.na(ext_c_pt) && fac_src == "Official_PPP_CPI" && !isTRUE(preserve_reviewer_conversions_lgl))
-
+          (is_qa_override && identical(override_scale, "study_year")) ||
+          (!is.na(ext_c_pt) && abs(ext_c_pt) > 1e-06 &&
+             abs((raw_pt / ext_c_pt) - 1) <= same_scale_tol_dbl) ||
+          (is.na(ext_c_pt) && fac_src == "Official_PPP_CPI" &&
+             !isTRUE(preserve_reviewer_conversions_lgl))
         cost_blocked <- has_cost_disagree || !cost_sign_ok
 
         if (!is.na(row_fac) && cost_on_study_year && !cost_blocked) {
@@ -4459,11 +4483,18 @@ make_ppp_cpi_harmonised_ls <- function(
             Paper_id = pid, Metric = "Cost", Perspective = persp,
             Source_Currency = src_curr, Reason = fac_src, Pre_Conversion_Pt = raw_pt
           )
+        } else if (!cost_on_study_year && !cost_blocked) {
+          skipped_ls[[length(skipped_ls) + 1L]] <- tibble::tibble(
+            Paper_id          = pid,
+            Metric            = "Cost",
+            Perspective       = persp,
+            Source_Currency   = src_curr,
+            Reason            = if (is_qa_override) "QA_Override_Scale_Unspecified" else "Cost_Not_On_Study_Year",
+            Pre_Conversion_Pt = raw_pt
+          )
         }
       }
     }
-
-    # --- C. CE CI scaling (handles both backfilled reviewer-scale & newly harmonised CE rows) ---
     ce_ci_src     <- if ("CE_CI_Source" %in% names(m_tb)) dplyr::coalesce(as.character(m_tb$CE_CI_Source[i]), "") else ""
     has_num_ce_ci <- identical(as.character(m_tb$CE_CI_Lower_Status[i]), "Numeric") ||
       identical(as.character(m_tb$CE_CI_Upper_Status[i]), "Numeric")
