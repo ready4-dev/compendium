@@ -2871,6 +2871,10 @@ transform_with_he_qa_overrides <- function(master_ci_tb, overrides_tb) {
 
   out_tb <- master_ci_tb
   has_comp_col <- "Final_Comparator" %in% names(overrides_tb)
+  has_scale_col <- "Override_Scale" %in% names(overrides_tb)
+  if (has_scale_col && !"Cost_Override_Scale" %in% names(out_tb)) {
+    out_tb[["Cost_Override_Scale"]] <- NA_character_
+  }
 
   provenance_map <- c(
     Incremental_Cost          = "Cost_Point_Source",
@@ -2951,6 +2955,22 @@ transform_with_he_qa_overrides <- function(master_ci_tb, overrides_tb) {
       src_col <- provenance_map[[fld]]
       if (src_col %in% names(out_tb)) {
         out_tb[[src_col]][idx] <- "QA_Override"
+      }
+    }
+    if (fld == "Incremental_Cost" && has_scale_col) {
+      sc_raw <- stringr::str_squish(dplyr::coalesce(as.character(ov$Override_Scale), ""))
+      sc_val <- tolower(sc_raw)
+      if (nzchar(sc_val) && !sc_val %in% c("study_year", "target_year")) {
+        warning(
+          sprintf(
+            "Unrecognised Override_Scale '%s' for Paper_id %s; leaving Cost_Override_Scale as NA.",
+            sc_raw, as.character(ov$Paper_id)
+          ),
+          call. = FALSE
+        )
+        out_tb[["Cost_Override_Scale"]][idx] <- NA_character_
+      } else {
+        out_tb[["Cost_Override_Scale"]][idx] <- if (nzchar(sc_val)) sc_val else NA_character_
       }
     }
   }
