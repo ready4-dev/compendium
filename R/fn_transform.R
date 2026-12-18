@@ -141,6 +141,22 @@ transform_cost_outcome_uncertainty_bounds <- function(
     )
 }
 
+#' Normalise time-horizon strings for comparison-key matching
+#' @param x_chr Character vector of time-horizon labels.
+#' @return Character vector of canonicalised horizon keys (`"<NA>"` when missing).
+#' @export
+transform_horizon_key_chr <- function(x_chr) {
+  out_chr <- tolower(as.character(x_chr))
+  out_chr <- gsub("[-_/]+", " ", out_chr)
+  out_chr <- stringr::str_squish(out_chr)
+  out_chr <- gsub("\\blife\\s+time\\b", "lifetime", out_chr)
+  out_chr <- gsub("\\b(?:mths?|mos?|months?)\\b", "month", out_chr)
+  out_chr <- gsub("\\b(?:yrs?|years?)\\b", "year", out_chr)
+  out_chr <- gsub("\\b(?:wks?|weeks?)\\b", "week", out_chr)
+  out_chr <- gsub("\\bdays?\\b", "day", out_chr)
+  dplyr::coalesce(dplyr::na_if(out_chr, ""), "<NA>")
+}
+
 #' Parse Cost-Effectiveness Uncertainty Bounds From `Final_Result_Text`
 #'
 #' Populates missing `CE_CI_Lower`, `CE_CI_Upper`, `CE_CI_Lower_Status`, and
@@ -321,7 +337,7 @@ transform_master_with_ext_cost_outcome_ci <- function(
   orig_ce_st_chr <- dplyr::coalesce(as.character(work_tb$Cost_Effectiveness_Status), "")
   ce_ext_is_nr_lgl <- stringr::str_detect(
     stringr::str_to_lower(stringr::str_squish(dplyr::coalesce(ce_m$Matched_Ext_Line, ""))),
-    "^(?:(?:icer|icur|bcr|roi|inmb|nmb)\\s*[:=\\-–—]?\\s*)?(?:nr|not\\s+reported|n\\.?/?a\\.?)(?![a-z])"
+    "^(?:(?:icer|icur|bcr|roi|inmb|nmb)\\s*[:=\\-\u2013\u2014]?\\s*)?(?:nr|not\\s+reported|n\\.?/?a\\.?)(?![a-z])"
   )
   allow_ce_pt_bf <- backfill_point_estimates_lgl & !ce_non_target_lgl &
     !(orig_ce_st_chr %in% c("Dominant", "Dominated", "Similar")) &
@@ -350,8 +366,28 @@ transform_master_with_ext_cost_outcome_ci <- function(
       hi_st  = out_m$Matched_CI_Upper_Status
     )
 
-  allow_ce_ci_bf <- (!is.na(ce_m$Matched_CI_Lower_Status) | !is.na(ce_m$Matched_CI_Upper_Status)) &
-    !(is.na(orig_ce_num) & ce_non_target_lgl)
+  orig_ce_stat_chr <- if ("Statistic_Type" %in% names(work_tb)) {
+    stringr::str_to_upper(stringr::str_trim(
+      dplyr::coalesce(as.character(work_tb$Statistic_Type), "")
+    ))
+  } else {
+    rep("", nrow(work_tb))
+  }
+  ce_line_low <- stringr::str_to_lower(dplyr::coalesce(ce_m$Matched_Ext_Line, ""))
+  ce_qual_ci_nr_lgl <- orig_ce_st_chr %in% c("Dominant", "Dominated", "Similar") &
+    stringr::str_detect(
+      ce_line_low,
+      "\\b(?:dominant|dominated|similar)\\s*\\(\\s*(?:95\\s*%?\\s*)?(?:ci|ui|cri)\\s*(?:[:\\-]\\s*)?(?:not\\s+reported|nr|n\\.?/?a\\.?)\\s*\\)"
+    )
+  ce_stat_mismatch_lgl <- orig_ce_stat_chr == "ICER" &
+    stringr::str_detect(ce_line_low, "\\b(?:i?nmb|net\\s+monetary\\s+benefit)\\b") &
+    !stringr::str_detect(ce_line_low, "\\bicer\\b")
+
+  allow_ce_ci_bf <- (!is.na(ce_m$Matched_CI_Lower_Status) |
+                       !is.na(ce_m$Matched_CI_Upper_Status)) &
+    !(is.na(orig_ce_num) & ce_non_target_lgl) &
+    !ce_qual_ci_nr_lgl &
+    !ce_stat_mismatch_lgl
 
   out_tb <- work_tb %>%
     dplyr::mutate(
@@ -373,17 +409,18 @@ transform_master_with_ext_cost_outcome_ci <- function(
       Cost_CI_Source = dplyr::case_when(
         !is.na(.data$Cost_CI_Lower_Status) | !is.na(.data$Cost_CI_Upper_Status) ~ "Master_Original",
         allow_cost_ci_bf ~ "Extended_Backfill",
-        TRUE             ~ NA_character_
+        TRUE ~ NA_character_
       ),
       Outcome_CI_Source = dplyr::case_when(
         !is.na(.data$Outcome_CI_Lower_Status) | !is.na(.data$Outcome_CI_Upper_Status) ~ "Master_Original",
         allow_out_ci_bf ~ "Extended_Backfill",
-        TRUE            ~ NA_character_
+        TRUE ~ NA_character_
       ),
       CE_CI_Source = dplyr::case_when(
         !is.na(.data$CE_CI_Lower_Status) | !is.na(.data$CE_CI_Upper_Status) ~ "Master_Original",
+        allow_ce_ci_bf & dplyr::coalesce(ce_m$Matched_Ext_Source, "Extended") == "Summary" ~ "Summary_Backfill",
         allow_ce_ci_bf ~ "Extended_Backfill",
-        TRUE           ~ NA_character_
+        TRUE ~ NA_character_
       ),
 
       Master_Orig_Cost    = orig_cost_num,
@@ -435,8 +472,8 @@ transform_master_with_ext_cost_outcome_ci <- function(
 
 #' Normalize Multi-Line or Numbered Reviewer Cost-Effectiveness Labels
 #'
-#' Parses raw reviewer CE judgment strings—including multi-arm `(1) ... (2) ...`
-#' annotations—into canonical labels (`"CE"`, `"Marginally CE"`, `"Not CE"`,
+#' Parses raw reviewer CE judgment strings-including multi-arm `(1) ... (2) ...`
+#' annotations-into canonical labels (`"CE"`, `"Marginally CE"`, `"Not CE"`,
 #' `"Uncertain"`).
 #'
 #' @param ce_code_raw_chr Character vector of raw reviewer CE codes.
@@ -1019,7 +1056,7 @@ transform_to_clean_menu_tb <- function(tb) {
 #' Deduplicate and Normalize Pipe-Delimited Token Strings
 #'
 #' Splits strings on `"|"`, squishes whitespace, removes placeholder/empty
-#' tokens (`"NA"`, `"NONE"`, `"TBD"`, `"—"`, `"-"`), and rejoins unique tokens
+#' tokens (`"NA"`, `"NONE"`, `"TBD"`, `"-"`, `"-"`), and rejoins unique tokens
 #' with `" | "`.
 #'
 #' @param vec Character vector of pipe-delimited strings.
@@ -1317,18 +1354,67 @@ transform_to_expand_numbered_items <- function(
     )
 }
 
-transform_to_expand_pattern_b_arms <- function(.data, source_col) {
+transform_to_expand_pattern_b_arms <- function(.data,
+                                               source_col,
+                                               perspective_patterns_ls = NULL,
+                                               require_inner_persp_lgl = FALSE) {
   source_col <- rlang::ensym(source_col)
 
-  .data %>%
-    dplyr::rowwise() %>%
-    dplyr::mutate(
-      .pattern_b_blocks = list(get_pattern_b_blocks(as.character(!!source_col)))
-    ) %>%
-    tidyr::unnest(".pattern_b_blocks") %>%
-    dplyr::ungroup() %>%
-    dplyr::mutate(!!source_col := .data$.Text) %>%
-    dplyr::select(-".Text")
+  if (all(c(".Pre_Arm_Nbr", ".Pre_Arm_Label") %in% names(.data))) {
+    .data %>%
+      dplyr::rowwise() %>%
+      dplyr::mutate(
+        .pattern_b_blocks = {
+          arm_nbr_1L <- .data[[".Pre_Arm_Nbr"]]
+          arm_lbl_1L <- .data[[".Pre_Arm_Label"]]
+          txt_1L     <- as.character(!!source_col)
+          list(
+            if (!is.na(arm_nbr_1L)) {
+              tibble::tibble(
+                .Pre_Arm_Nbr_new   = arm_nbr_1L,
+                .Pre_Arm_Label_new = arm_lbl_1L,
+                .Text              = txt_1L
+              )
+            } else {
+              get_pattern_b_blocks(
+                txt_1L,
+                perspective_patterns_ls = perspective_patterns_ls,
+                require_inner_persp_lgl = require_inner_persp_lgl
+              ) %>%
+                dplyr::rename(
+                  .Pre_Arm_Nbr_new   = ".Pre_Arm_Nbr",
+                  .Pre_Arm_Label_new = ".Pre_Arm_Label"
+                )
+            }
+          )
+        }
+      ) %>%
+      dplyr::ungroup() %>%
+      dplyr::select(-".Pre_Arm_Nbr", -".Pre_Arm_Label") %>%
+      tidyr::unnest(".pattern_b_blocks") %>%
+      dplyr::rename(
+        .Pre_Arm_Nbr   = ".Pre_Arm_Nbr_new",
+        .Pre_Arm_Label = ".Pre_Arm_Label_new"
+      ) %>%
+      dplyr::mutate(!!source_col := .data$.Text) %>%
+      dplyr::select(-".Text")
+  } else {
+    .data %>%
+      dplyr::rowwise() %>%
+      dplyr::mutate(
+        .pattern_b_blocks = list(
+          get_pattern_b_blocks(
+            as.character(!!source_col),
+            perspective_patterns_ls = perspective_patterns_ls,
+            require_inner_persp_lgl = require_inner_persp_lgl
+          )
+        )
+      ) %>%
+      dplyr::ungroup() %>%
+      tidyr::unnest(".pattern_b_blocks") %>%
+      dplyr::mutate(!!source_col := .data$.Text) %>%
+      dplyr::select(-".Text")
+  }
 }
 
 #' Expand Multi-Perspective Result Blocks Into Separate Rows
@@ -1710,6 +1796,53 @@ transform_to_extract_ce_perspective <- function(
     dplyr::select(-".working_chr", -".perspective_chr", -".matched_pattern_chr")
 }
 
+#' Extract CE probability and WTP threshold columns from a text column
+#'
+#' Applies [get_ce_probability()] across `source_col` and appends (or
+#' overwrites) numeric columns storing the parsed probability of
+#' cost-effectiveness and its associated willingness-to-pay threshold.
+#'
+#' @param .data A data frame or tibble.
+#' @param source_col Unquoted column name containing free-text
+#'   cost-effectiveness strings to parse.
+#' @param prob_col Single character string naming the output probability column.
+#'   Defaults to `"CE_Probability"`.
+#' @param wtp_col Single character string naming the output WTP threshold
+#'   column. Defaults to `"CE_Prob_WTP"`.
+#' @param as_proportion_lgl Logical scalar. If `TRUE` (default), stores
+#'   probabilities as proportions in `[0, 1]`; if `FALSE`, multiplies by `100`
+#'   to store percentages in `[0, 100]`.
+#'
+#' @return `.data` with the numeric columns named by `prob_col` and `wtp_col`
+#'   added or updated.
+#' @keywords internal
+transform_to_extract_ce_probability <- function(
+    .data,
+    source_col,
+    prob_col = "CE_Probability",
+    wtp_col  = "CE_Prob_WTP",
+    as_proportion_lgl = TRUE
+) {
+  source_col <- rlang::ensym(source_col)
+  prob_col   <- rlang::sym(prob_col)
+  wtp_col    <- rlang::sym(wtp_col)
+
+  parsed_ls <- purrr::map(
+    as.character(dplyr::pull(.data, !!source_col)),
+    get_ce_probability
+  )
+  prob_dbl <- purrr::map_dbl(parsed_ls, "prob")
+  if (!isTRUE(as_proportion_lgl)) {
+    prob_dbl <- prob_dbl * 100
+  }
+
+  .data %>%
+    dplyr::mutate(
+      !!prob_col := prob_dbl,
+      !!wtp_col  := purrr::map_dbl(parsed_ls, "wtp")
+    )
+}
+
 #' Extract Lower and Upper Confidence Interval Text Spans
 #'
 #' @param .data Data frame or tibble.
@@ -1959,7 +2092,7 @@ transform_to_extract_result_status <- function(
         "equivalence"
       )
     ),
-    numeric_patterns_chr      = c("\\$\\s*[0-9]", "[-−]?[0-9]+(?:\\.[0-9]+)?")
+    numeric_patterns_chr      = c("\\$\\s*[0-9]", "[-\u2212]?[0-9]+(?:\\.[0-9]+)?")
 ) {
   source_col <- rlang::ensym(source_col)
   output_col <- rlang::sym(output_col)
@@ -2684,15 +2817,15 @@ transform_to_scaled_final_results <- function(
 ) {
   .data %>%
     dplyr::mutate(
-      Final_Result_Status = dplyr::coalesce(
-        .data$Expanded_Result_Status,
-        .data$Categorical_Result_Status,
-        .data$Result_Status
+      Final_Result_Value_Raw = dplyr::case_when(
+        !is.na(.data$Expanded_Result_Status)    ~ .data$Expanded_Result_Value,
+        !is.na(.data$Categorical_Result_Status) ~ .data$Categorical_Result_Value,
+        TRUE                                    ~ .data$Result_Value
       ),
-      Final_Result_Value_Raw = dplyr::coalesce(
-        .data$Expanded_Result_Value,
-        .data$Categorical_Result_Value,
-        .data$Result_Value
+      Final_Result_Value_Scale = dplyr::case_when(
+        !is.na(.data$Expanded_Result_Status)    ~ .data$Expanded_Result_Value_Scale,
+        !is.na(.data$Categorical_Result_Status) ~ .data$Categorical_Result_Value_Scale,
+        TRUE                                    ~ .data$Result_Value_Scale
       ),
       Final_Result_Value_Scale = dplyr::coalesce(
         .data$Expanded_Result_Value_Scale,

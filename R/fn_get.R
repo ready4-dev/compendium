@@ -414,7 +414,7 @@ get_ce_bounds_from_extended_tb <- function(
       pt_st  <- "Similar"
     } else if (stringr::str_detect(
       stringr::str_squish(pre_low),
-      "^(?:(?:icer|icur|bcr|roi|inmb|nmb)\\s*[:=\\-–—]?\\s*)?(?:nr|not\\s+reported|n\\.?/?a\\.?)(?![a-z])"
+      "^(?:(?:icer|icur|bcr|roi|inmb|nmb)\\s*[:=\\-\u2013\u2014]?\\s*)?(?:nr|not\\s+reported|n\\.?/?a\\.?)(?![a-z])"
     )) {
       pt_val <- NA_real_
       pt_st <- NA_character_
@@ -563,6 +563,122 @@ get_ce_bounds_from_extended_tb <- function(
 
   if (length(out_ls) == 0L) return(empty_ce_tb)
   dplyr::bind_rows(out_ls)
+}
+
+#' Parse a cost-effectiveness probability and WTP threshold from text
+#'
+#' Extracts the reported probability of cost-effectiveness and its associated
+#' willingness-to-pay (WTP) threshold from a free-text result string. Strips
+#' parenthetical `CI`, `UI`, and `CrI` clauses before matching so confidence
+#' interval labels are never mistaken for cost-effectiveness probabilities, and
+#' supports `$`, `A$`, `AU$`, `US$`, `NZ$`, `CA$`, and `AUD` currency prefixes
+#' as well as `k`/`K` thousands multipliers.
+#'
+#' Handles label-first phrasings with WTP either before or after the percentage
+#' (for example, `"CE probabilities at $50,000/QALY gained: 96% (1-year)"`,
+#' `"CE probabilities: 0% at $64,000..."`, `"probability of being
+#' cost-effective at $50,000/QALY: 72%"`) and percentage-first phrasings (for
+#' example, `"73% CE at A$50,000 per QALY"` or
+#' `"87% cost-effective at $50,000/QALY gained"`).
+#'
+#' @param text_chr Character scalar containing a single reported
+#'   cost-effectiveness result string (for example, `Final_Result_Text`).
+#'
+#' @return A named list with two numeric scalars:
+#'   \describe{
+#'     \item{prob}{Probability of cost-effectiveness as a proportion in
+#'       `[0, 1]`, or `NA_real_` when missing, unmatched, or outside
+#'       `[0, 100]` percent.}
+#'     \item{wtp}{Associated WTP threshold as a numeric value (in the source
+#'       currency), or `NA_real_` when not reported.}
+#'   }
+#' @keywords internal
+get_ce_probability <- function(text_chr) {
+  na_out <- list(prob = NA_real_, wtp = NA_real_)
+  if (is.null(text_chr) || length(text_chr) != 1L || is.na(text_chr)) {
+    return(na_out)
+  }
+  txt <- stringr::str_squish(as.character(text_chr))
+  if (!nzchar(txt)) {
+    return(na_out)
+  }
+
+  # Remove parenthetical CI/UI/CrI intervals so "(95% CI ...)" never matches
+  # while leaving "(1-year)" / "(3-month)" / "(Dominant ...)" untouched.
+  txt_clean <- stringr::str_remove_all(
+    txt,
+    stringr::regex(
+      "\\(\\s*(?:\\d+(?:\\.\\d+)?\\s*%\\s*)?(?:CI|UI|CrI)\\b[^\\)]*\\)",
+      ignore_case = TRUE
+    )
+  )
+
+  parse_wtp_dbl <- function(num_chr, suffix_chr) {
+    if (is.na(num_chr) || !nzchar(num_chr)) return(NA_real_)
+    val <- suppressWarnings(as.numeric(gsub(",", "", num_chr, fixed = TRUE)))
+    if (is.na(val)) return(NA_real_)
+    if (!is.na(suffix_chr) && stringr::str_to_lower(suffix_chr) == "k") {
+      val <- val * 1000
+    }
+    val
+  }
+
+  to_out <- function(pct_chr, wtp_chr = NA_character_, suffix_chr = NA_character_) {
+    val <- suppressWarnings(as.numeric(pct_chr))
+    if (is.na(val) || val < 0 || val > 100) return(na_out)
+    list(prob = val / 100, wtp = parse_wtp_dbl(wtp_chr, suffix_chr))
+  }
+
+  wtp_rx <- "(?:(?:AU?|US|NZ|CA)\\$|AUD\\s*\\$?|\\$)\\s*([\\d,]+(?:\\.\\d+)?)\\s*([kK])?"
+
+  # Captures: (1) pre-colon WTP num, (2) pre-colon sfx, (3) pct, (4) post-pct WTP num, (5) post-pct sfx
+  label_tail_rx <- paste0(
+    "(?:[^:;\\n]{0,60}?", wtp_rx, ")?",
+    "[^:;\\n]{0,40}?(?:[:=]|\\bis\\b)\\s*(\\d+(?:\\.\\d+)?)\\s*%",
+    "(?:\\s+(?:at|@|below|under)\\s+(?:a\\s+WTP\\s+of\\s+)?", wtp_rx, ")?"
+  )
+
+  from_label_match <- function(m) {
+    wtp_num <- if (!is.na(m[1L, 2L])) m[1L, 2L] else m[1L, 5L]
+    wtp_sfx <- if (!is.na(m[1L, 2L])) m[1L, 3L] else m[1L, 6L]
+    to_out(m[1L, 4L], wtp_num, wtp_sfx)
+  }
+
+  # Pattern 1: "CE probabilities at $50,000/QALY gained: 96% (1-year)" (431)
+  #            or "CE probabilities: 0% at $64,000 per QALY gained or DALY averted" (436)
+  pat_ce_label <- stringr::regex(
+    paste0("(?:CE|cost[- ]effectiv(?:e|eness))\\s+probabilit(?:y|ies)", label_tail_rx),
+    ignore_case = TRUE
+  )
+  m <- stringr::str_match(txt_clean, pat_ce_label)
+  if (!is.na(m[1L, 1L])) return(from_label_match(m))
+
+  # Pattern 2: "probability of being cost-effective at $50,000/QALY: 72%"
+  pat_prob_of <- stringr::regex(
+    paste0(
+      "probabilit(?:y|ies)\\s+(?:of\\s+(?:being\\s+)?)?",
+      "(?:cost[- ]effectiv(?:e|eness)|CE)\\b",
+      label_tail_rx
+    ),
+    ignore_case = TRUE
+  )
+  m <- stringr::str_match(txt_clean, pat_prob_of)
+  if (!is.na(m[1L, 1L])) return(from_label_match(m))
+
+  # Pattern 3: "73% CE at A$50,000 per QALY" (446) / "95% cost-effective at $50,000" (436, 499, 504, 554, 622)
+  pat_pct_first <- stringr::regex(
+    paste0(
+      "(?:^|[\\s,;(])(\\d+(?:\\.\\d+)?)\\s*%",
+      "\\s+(?:(?:chance|likelihood|prob(?:ability)?)\\s+(?:of\\s+(?:being\\s+)?)?)?",
+      "(?:cost[- ]effectiv(?:e|eness)|CE)\\b",
+      "(?:\\s+(?:at|@|below|under)\\s+(?:a\\s+WTP\\s+of\\s+)?", wtp_rx, ")?"
+    ),
+    ignore_case = TRUE
+  )
+  m <- stringr::str_match(txt_clean, pat_pct_first)
+  if (!is.na(m[1L, 1L])) return(to_out(m[1L, 2L], m[1L, 3L], m[1L, 4L]))
+
+  na_out
 }
 
 #' Extract Line-Level Cost-Effectiveness Results With Context From Extended Text
@@ -988,29 +1104,33 @@ get_confidence_interval <- function(text_chr) {
   if (is.na(text_chr)) {
     return(list(lower = NA_character_, upper = NA_character_))
   }
-
   ci_chr <- stringr::str_extract(
     text_chr,
-    stringr::regex("\\((95\\s*%?\\s*(CI|UI).*?)\\)", ignore_case = TRUE)
+    stringr::regex("\\((95\\s*%?\\s*(CI|UI|CrI).*?)\\)", ignore_case = TRUE)
   )
-
   if (is.na(ci_chr)) {
     return(list(lower = NA_character_, upper = NA_character_))
   }
-
   ci_chr <- ci_chr %>%
     stringr::str_remove_all("^\\(|\\)$") %>%
-    stringr::str_remove(stringr::regex("^95\\s*%?\\s*(CI|UI)\\s*:?\\s*", ignore_case = TRUE))
+    stringr::str_remove(
+      stringr::regex("^95\\s*%?\\s*(CI|UI|CrI)\\s*:?\\s*", ignore_case = TRUE)
+    )
 
   bounds_chr <- stringr::str_split(
-    ci_chr,
-    stringr::regex("\\s+to\\s+", ignore_case = TRUE)
+    ci_chr, stringr::regex("\\s+to\\s+", ignore_case = TRUE)
   )[[1]]
-
-  if (length(bounds_chr) != 2) {
+  if (length(bounds_chr) != 2L) {
+    bounds_chr <- stringr::str_split(ci_chr, "\\s*[\u2013\u2014]\\s*")[[1]]
+  }
+  if (length(bounds_chr) != 2L) {
+    bounds_chr <- stringr::str_split(
+      ci_chr, "\\s+-\\s+|(?<=\\d)-(?=\\s*[-\\$\u00a3\u20ac\\d])"
+    )[[1]]
+  }
+  if (length(bounds_chr) != 2L) {
     return(list(lower = NA_character_, upper = NA_character_))
   }
-
   list(
     lower = stringr::str_squish(bounds_chr[1]),
     upper = stringr::str_squish(bounds_chr[2])
@@ -2119,9 +2239,9 @@ get_numeric_result <- function(text_chr) {
     return(list(status = NA_character_, value = NA_real_, scale = NA_character_))
   }
   text_chr <- text_chr %>%
-    stringr::str_replace_all(stringr::fixed("−"), "-") %>%
-    stringr::str_replace_all(stringr::fixed("–"), "-") %>%
-    stringr::str_replace_all(stringr::fixed("—"), "-") %>%
+    stringr::str_replace_all(stringr::fixed("\u2212"), "-") %>%
+    stringr::str_replace_all(stringr::fixed("\u2013"), "-") %>%
+    stringr::str_replace_all(stringr::fixed("\u2014"), "-") %>%
     stringr::str_squish()
   text_lower_chr <- stringr::str_to_lower(text_chr)
 
@@ -2387,13 +2507,17 @@ get_outcome_value <- function(
   parsed_ls$value
 }
 
-get_pattern_b_blocks <- function(text_chr) {
+get_pattern_b_blocks <- function(text_chr,
+                                 perspective_patterns_ls = NULL,
+                                 require_inner_persp_lgl = FALSE) {
+  no_split_tb <- tibble::tibble(
+    .Pre_Arm_Nbr   = NA_character_,
+    .Pre_Arm_Label = NA_character_,
+    .Text          = text_chr
+  )
+
   if (is.na(text_chr) || !nzchar(stringr::str_squish(text_chr))) {
-    return(tibble::tibble(
-      .Pre_Arm_Nbr   = NA_character_,
-      .Pre_Arm_Label = NA_character_,
-      .Text          = text_chr
-    ))
+    return(no_split_tb)
   }
 
   marker_locs_mtx <- stringr::str_locate_all(
@@ -2402,11 +2526,38 @@ get_pattern_b_blocks <- function(text_chr) {
   )[[1L]]
 
   if (nrow(marker_locs_mtx) < 2L) {
-    return(tibble::tibble(
-      .Pre_Arm_Nbr   = NA_character_,
-      .Pre_Arm_Label = NA_character_,
-      .Text          = text_chr
-    ))
+    return(no_split_tb)
+  }
+
+  first_persp_pos_fn <- function(x_chr, pats_ls) {
+    flat_ls <- if (is.list(pats_ls) && any(vapply(pats_ls, is.list, logical(1L)))) {
+      unlist(pats_ls, recursive = FALSE, use.names = FALSE)
+    } else {
+      as.list(pats_ls)
+    }
+    pos_int <- vapply(flat_ls, function(p) {
+      if (is.character(p) && length(p) > 1L) {
+        locs <- vapply(p, function(sp) {
+          as.integer(stringr::str_locate(x_chr, sp)[1L, 1L])
+        }, integer(1L))
+        locs <- locs[!is.na(locs)]
+        if (length(locs) == 0L) NA_integer_ else min(locs)
+      } else if (is.character(p) && length(p) == 1L && !is.na(p) && nzchar(p)) {
+        as.integer(stringr::str_locate(x_chr, p)[1L, 1L])
+      } else {
+        NA_integer_
+      }
+    }, integer(1L))
+    pos_int <- pos_int[!is.na(pos_int)]
+    if (length(pos_int) == 0L) NA_integer_ else min(pos_int)
+  }
+
+  # Pre-perspective mode: never split when a perspective header precedes marker (1) (e.g., Aus 549)
+  if (isTRUE(require_inner_persp_lgl) && !is.null(perspective_patterns_ls)) {
+    lead_persp_pos <- first_persp_pos_fn(text_chr, perspective_patterns_ls)
+    if (!is.na(lead_persp_pos) && lead_persp_pos < marker_locs_mtx[1L, 1L]) {
+      return(no_split_tb)
+    }
   }
 
   stat_hdr_pat <- paste0(
@@ -2414,26 +2565,32 @@ get_pattern_b_blocks <- function(text_chr) {
     "\\s*(?:\\([^)]{1,45}\\))?(?:\\s+at\\s+[^:]{1,30})?\\s*[=:\\-\u2013\u2014$+\u2212]"
   )
 
-  n_m <- nrow(marker_locs_mtx)
+  n_m       <- nrow(marker_locs_mtx)
   chunk_chr <- character(n_m)
   nbr_chr   <- character(n_m)
 
   for (i in seq_len(n_m)) {
-    start_pos <- marker_locs_mtx[i, 2L] + 1L
-    end_pos   <- if (i < n_m) marker_locs_mtx[i + 1L, 1L] - 1L else nchar(text_chr)
+    start_pos    <- marker_locs_mtx[i, 2L] + 1L
+    end_pos      <- if (i < n_m) marker_locs_mtx[i + 1L, 1L] - 1L else nchar(text_chr)
     nbr_chr[i]   <- stringr::str_squish(substr(text_chr, marker_locs_mtx[i, 1L], marker_locs_mtx[i, 2L]))
     chunk_chr[i] <- stringr::str_squish(substr(text_chr, start_pos, end_pos))
   }
 
   has_stat_lgl <- stringr::str_detect(chunk_chr, stat_hdr_pat)
 
-  # Only pre-split true Pattern B (item 1 wraps a stat header AND >=2 items wrap stat headers)
+  # Only split true Pattern B (item 1 wraps a stat header AND >=2 items wrap stat headers)
   if (!isTRUE(has_stat_lgl[1L]) || sum(has_stat_lgl) < 2L) {
-    return(tibble::tibble(
-      .Pre_Arm_Nbr   = NA_character_,
-      .Pre_Arm_Label = NA_character_,
-      .Text          = text_chr
-    ))
+    return(no_split_tb)
+  }
+
+  # Pre-perspective mode: only split when >=2 numbered arms wrap inner perspective headers (e.g., Intl 5405)
+  if (isTRUE(require_inner_persp_lgl) && !is.null(perspective_patterns_ls)) {
+    has_persp_lgl <- vapply(chunk_chr, function(ch) {
+      !is.na(first_persp_pos_fn(ch, perspective_patterns_ls))
+    }, logical(1L))
+    if (sum(has_persp_lgl) < 2L) {
+      return(no_split_tb)
+    }
   }
 
   out_ls <- lapply(seq_len(n_m), function(i) {
@@ -2475,7 +2632,7 @@ get_perspective_blocks <- function(
 ) {
   perspective_patterns_ls <- update_to_normalized_list(perspective_patterns_ls)
 
-  if (is.na(text_chr)) {
+  if (is.na(text_chr) || !nzchar(stringr::str_squish(text_chr))) {
     return(tibble::tibble(.Perspective = NA_character_, .Text = text_chr))
   }
 
@@ -2485,70 +2642,119 @@ get_perspective_blocks <- function(
       purrr::map_dfr(
         patterns_chr,
         function(pattern_chr) {
-          loc_mat <- stringr::str_locate(
+          loc_mat <- stringr::str_locate_all(
             text_chr,
             stringr::fixed(pattern_chr, ignore_case = TRUE)
-          )
+          )[[1L]]
 
-          if (is.na(loc_mat[1, 1])) {
+          if (nrow(loc_mat) == 0L) {
             return(tibble::tibble())
           }
 
           tibble::tibble(
             .Perspective = perspective_chr,
             .Pattern     = pattern_chr,
-            Start        = loc_mat[1, 1],
-            End          = loc_mat[1, 2]
+            Start        = loc_mat[, 1L],
+            End          = loc_mat[, 2L]
           )
         }
       )
     }
   )
 
-  if (nrow(positions_tb) == 0) {
+  if (nrow(positions_tb) == 0L) {
     return(tibble::tibble(.Perspective = NA_character_, .Text = text_chr))
   }
+
+  all_starts_int <- positions_tb$Start
+  all_ends_int   <- positions_tb$End
 
   positions_tb <- positions_tb %>%
     dplyr::rowwise() %>%
     dplyr::mutate(
       Is_Nested = any(
-        .data$Start >= positions_tb$Start &
-          .data$End <= positions_tb$End &
-          (.data$Start != positions_tb$Start | .data$End != positions_tb$End)
+        .data$Start >= all_starts_int &
+          .data$End <= all_ends_int &
+          (.data$Start != all_starts_int | .data$End != all_ends_int)
       )
     ) %>%
     dplyr::ungroup() %>%
     dplyr::filter(!.data$Is_Nested) %>%
+    dplyr::distinct(.data$Start, .data$End, .keep_all = TRUE) %>%
     dplyr::arrange(.data$Start)
 
-  shared_preamble_chr <- if (positions_tb$Start[1] > 1) {
-    stringr::str_squish(stringr::str_sub(text_chr, 1, positions_tb$Start[1] - 1))
+  shared_preamble_chr <- if (positions_tb$Start[1L] > 1L) {
+    stringr::str_squish(stringr::str_sub(text_chr, 1L, positions_tb$Start[1L] - 1L))
   } else {
     ""
   }
 
-  positions_tb <- positions_tb %>%
-    dplyr::mutate(Block_End = dplyr::lead(.data$Start) - 1)
+  n_blk         <- nrow(positions_tb)
+  block_end_int <- c(positions_tb$Start[-1L] - 1L, nchar(text_chr))
 
-  positions_tb$Block_End[nrow(positions_tb)] <- nchar(text_chr)
-
-  purrr::pmap_dfr(
-    positions_tb,
-    function(.Perspective, .Pattern, Start, Block_End, ...) {
-      block_chr <- stringr::str_sub(text_chr, Start, Block_End) %>%
-        stringr::str_remove(stringr::fixed(.Pattern, ignore_case = TRUE)) %>%
-        stringr::str_remove("\\([0-9]+\\)\\s*$")
-
-      if (nchar(shared_preamble_chr) > 0) {
-        block_chr <- paste(shared_preamble_chr, block_chr, sep = " ")
-      }
-
-      tibble::tibble(
-        .Perspective = .Perspective,
-        .Text        = stringr::str_squish(block_chr)
-      )
+  raw_bodies_chr <- vapply(seq_len(n_blk), function(i) {
+    s_pos <- positions_tb$End[i] + 1L
+    e_pos <- block_end_int[i]
+    if (s_pos > e_pos) {
+      return("")
     }
+    stringr::str_sub(text_chr, s_pos, e_pos) %>%
+      stringr::str_remove("\\([0-9]+\\)\\s*$")
+  }, character(1L))
+
+  stat_hdr_pat <- paste0(
+    "(?i)(?:\\b(?:icers?|icurs?|inmb|nmb|roi|bcr)\\b|cost[- ]benefit|net\\s+benefit)",
+    "\\s*(?:\\([^)]{1,45}\\))?(?:\\s+at\\s+[^:]{1,30})?\\s*[=:\\-\u2013\u2014$+\u2212]"
+  )
+
+  trail_hdr_pat <- paste0(
+    "(?i)\\r?\\n\\s*",
+    "(?:[^\\r\\n:]{1,45}:\\s*)?",
+    "(?:\\b(?:icers?|icurs?|inmb|nmb|roi|bcr)\\b|cost[- ]benefit|net\\s+benefit)",
+    "(?:(?!\\$[0-9])[^\\r\\n]){0,120}:\\s*$"
+  )
+
+  out_text_chr        <- character(n_blk)
+  active_preamble_chr <- shared_preamble_chr
+
+  for (i in seq_len(n_blk)) {
+    body_chr          <- raw_bodies_chr[i]
+    next_preamble_chr <- NULL
+
+    if (i < n_blk) {
+      next_has_stat <- isTRUE(stringr::str_detect(raw_bodies_chr[i + 1L], stat_hdr_pat))
+      if (!next_has_stat) {
+        trail_loc <- stringr::str_locate(body_chr, trail_hdr_pat)
+        if (!is.na(trail_loc[1L, 1L])) {
+          pre_part <- stringr::str_sub(body_chr, 1L, trail_loc[1L, 1L] - 1L)
+          hdr_part <- stringr::str_sub(body_chr, trail_loc[1L, 1L], nchar(body_chr))
+          if (nzchar(stringr::str_squish(pre_part))) {
+            body_chr          <- pre_part
+            next_preamble_chr <- stringr::str_squish(hdr_part)
+          }
+        }
+      }
+    }
+
+    body_clean_chr <- stringr::str_squish(body_chr)
+    if (nzchar(active_preamble_chr)) {
+      pre_has_stat  <- isTRUE(stringr::str_detect(active_preamble_chr, stat_hdr_pat))
+      body_has_stat <- isTRUE(stringr::str_detect(body_clean_chr, stat_hdr_pat))
+      if (!pre_has_stat || !body_has_stat) {
+        body_clean_chr <- stringr::str_squish(paste(active_preamble_chr, body_clean_chr))
+      }
+    }
+
+    out_text_chr[i] <- body_clean_chr
+
+    if (!is.null(next_preamble_chr)) {
+      active_preamble_chr <- next_preamble_chr
+    }
+  }
+
+  tibble::tibble(
+    .Perspective = positions_tb$.Perspective,
+    .Text        = out_text_chr
   )
 }
 
@@ -2722,7 +2928,7 @@ get_result_status <- function(
 #' Tokenize Normalized Text Into Unique Alphanumeric Tokens
 #'
 #' Lowercases strings, splits on non-alphanumeric characters, and strips empty
-#' tokens, specified stopwords, and single-digit tokens (`"1"`–`"9"`).
+#' tokens, specified stopwords, and single-digit tokens (`"1"`-`"9"`).
 #'
 #' @param txt_chr Character vector of text strings to tokenize.
 #' @param stop_words_chr Optional character vector of lowercase stopwords to
@@ -2805,11 +3011,11 @@ get_statistic_blocks <- function(
 
   # Supplemental regex pass for plural headers (ICERs/ICURs) and parenthesized qualifiers
   supp_regex_ls <- list(
-    ICER = "(?<![a-z])(?:icers|icurs)(?:\\s*\\([^)]{1,45}\\))?\\s*(?:[=:]|[-–—])",
-    INMB = "(?<![a-z])inmb\\s*\\([^)]{1,45}\\)(?:\\s+at\\s+[^:]{1,30})?\\s*(?:[=:]|[-–—])",
-    NMB  = "(?<![a-z])nmb\\s*\\([^)]{1,45}\\)(?:\\s+at\\s+[^:]{1,30})?\\s*(?:[=:]|[-–—])",
-    BCR  = "(?<![a-z])bcr\\s*\\([^)]{1,45}\\)(?:\\s+at\\s+[^:]{1,30})?\\s*(?:[=:]|[-–—])",
-    ROI  = "(?<![a-z])roi\\s*\\([^)]{1,45}\\)(?:\\s+at\\s+[^:]{1,30})?\\s*(?:[=:]|[-–—])"
+    ICER = "(?<![a-z])(?:icers|icurs)(?:\\s*\\([^)]{1,45}\\))?\\s*(?:[=:]|[-\u2013\u2014])",
+    INMB = "(?<![a-z])inmb\\s*\\([^)]{1,45}\\)(?:\\s+at\\s+[^:]{1,30})?\\s*(?:[=:]|[-\u2013\u2014])",
+    NMB  = "(?<![a-z])nmb\\s*\\([^)]{1,45}\\)(?:\\s+at\\s+[^:]{1,30})?\\s*(?:[=:]|[-\u2013\u2014])",
+    BCR  = "(?<![a-z])bcr\\s*\\([^)]{1,45}\\)(?:\\s+at\\s+[^:]{1,30})?\\s*(?:[=:]|[-\u2013\u2014])",
+    ROI  = "(?<![a-z])roi\\s*\\([^)]{1,45}\\)(?:\\s+at\\s+[^:]{1,30})?\\s*(?:[=:]|[-\u2013\u2014])"
   )
 
   supp_matches_tb <- purrr::imap_dfr(
@@ -2975,51 +3181,60 @@ get_summary_ce_result_cols <- function(summary_tb) {
 #'
 #' @return Tibble with columns `Time_Horizon` and `Temporal_Result_Text`.
 #' @export
-get_temporal_results <- function(
-    text_chr,
-    horizon_patterns_ls
-) {
+
+get_temporal_results <- function(text_chr, horizon_patterns_ls) {
   if (is.na(text_chr)) {
     return(tibble::tibble(Time_Horizon = NA_character_, Temporal_Result_Text = NA_character_))
   }
-
   text_chr <- stringr::str_squish(text_chr)
-  all_horizon_patterns_chr <- unique(unlist(horizon_patterns_ls, use.names = FALSE))
 
-  estimate_before_hits <- stringr::str_match_all(
+  # Separate trailing probability note so parenthetical horizons inside it
+  # never trigger spurious horizon splits or get truncated mid-parenthesis.
+  prob_loc <- stringr::str_locate(
     text_chr,
-    "\\$[^;]+?\\(([^\\)]+)\\)"
-  )[[1]]
-
-  if (nrow(estimate_before_hits) > 0) {
-    keep_idx_lgl <- purrr::map_lgl(
-      estimate_before_hits[, 2],
-      function(label_chr) {
-        any(
-          stringr::str_detect(
-            stringr::str_to_lower(label_chr),
-            stringr::regex(paste(all_horizon_patterns_chr, collapse = "|"), ignore_case = TRUE)
-          )
-        )
-      }
-    )
-    estimate_before_hits <- estimate_before_hits[keep_idx_lgl, , drop = FALSE]
+    stringr::regex("\\s*(?:;\\s*)?(?:CE\\s+)?probabilit(?:y|ies)\\b.*$", ignore_case = TRUE)
+  )
+  has_prob_tail <- !is.na(prob_loc[1L, "start"])
+  body_chr <- if (has_prob_tail) {
+    stringr::str_squish(substr(text_chr, 1L, prob_loc[1L, "start"] - 1L))
+  } else {
+    text_chr
+  }
+  prob_tail <- if (has_prob_tail) {
+    stringr::str_squish(stringr::str_remove(
+      substr(text_chr, prob_loc[1L, "start"], nchar(text_chr)), "^;\\s*"
+    ))
+  } else {
+    NA_character_
+  }
+  prob_prefix <- if (has_prob_tail) {
+    stringr::str_trim(stringr::str_remove(prob_tail, ":.*$"))
+  } else {
+    NA_character_
   }
 
+  all_horizon_patterns_chr <- unique(unlist(horizon_patterns_ls, use.names = FALSE))
+  estimate_before_hits <- stringr::str_match_all(body_chr, "\\$[^;]+?\\(([^\\)]+)\\)")[[1]]
+  if (nrow(estimate_before_hits) > 0) {
+    keep_idx_lgl <- purrr::map_lgl(estimate_before_hits[, 2], function(label_chr) {
+      any(stringr::str_detect(
+        stringr::str_to_lower(label_chr),
+        stringr::regex(paste(all_horizon_patterns_chr, collapse = "|"), ignore_case = TRUE)
+      ))
+    })
+    estimate_before_hits <- estimate_before_hits[keep_idx_lgl, , drop = FALSE]
+  }
   if (nrow(estimate_before_hits) > 1) {
-    out_ls <- purrr::map(
-      seq_len(nrow(estimate_before_hits)),
-      function(i) {
-        estimate_chr <- stringr::str_trim(estimate_before_hits[i, 1])
-        horizon_chr  <- stringr::str_trim(estimate_before_hits[i, 2])
-        estimate_chr <- get_without_horizon_suffix(estimate_chr, horizon_chr = horizon_chr)
-
-        tibble::tibble(
-          Time_Horizon         = horizon_chr,
-          Temporal_Result_Text = get_clean_temporal_segment(estimate_chr)
-        )
-      }
-    )
+    out_ls <- purrr::map(seq_len(nrow(estimate_before_hits)), function(i) {
+      estimate_chr <- stringr::str_trim(estimate_before_hits[i, 1])
+      horizon_chr  <- stringr::str_trim(estimate_before_hits[i, 2])
+      estimate_chr <- get_without_horizon_suffix(estimate_chr, horizon_chr = horizon_chr)
+      seg_chr      <- get_clean_temporal_segment(estimate_chr)
+      tibble::tibble(
+        Time_Horizon = horizon_chr,
+        Temporal_Result_Text = add_horizon_prob(seg_chr, horizon_chr, prob_tail, prob_prefix)
+      )
+    })
     return(dplyr::bind_rows(out_ls))
   }
 
@@ -3027,44 +3242,37 @@ get_temporal_results <- function(
     stringr::str_replace_all(all_horizon_patterns_chr, "([\\-])", "\\\\\\1"),
     collapse = "|"
   )
-
   matches_mat <- stringr::str_locate_all(
-    stringr::str_to_lower(text_chr),
+    stringr::str_to_lower(body_chr),
     stringr::regex(horizon_regex_chr, ignore_case = TRUE)
   )[[1]]
-
   if (nrow(matches_mat) <= 1) {
     return(tibble::tibble(
-      Time_Horizon         = NA_character_,
+      Time_Horizon = NA_character_,
       Temporal_Result_Text = get_clean_temporal_segment(text_chr)
     ))
   }
 
   out_ls <- vector("list", nrow(matches_mat))
-
   for (i in seq_len(nrow(matches_mat))) {
     start_pos <- matches_mat[i, "start"]
-    end_pos <- if (i < nrow(matches_mat)) {
-      matches_mat[i + 1, "start"] - 1
-    } else {
-      nchar(text_chr)
-    }
-
-    segment_chr <- substr(text_chr, start_pos, end_pos)
+    end_pos   <- if (i < nrow(matches_mat)) matches_mat[i + 1, "start"] - 1 else nchar(body_chr)
+    segment_chr <- substr(body_chr, start_pos, end_pos)
     horizon_chr <- stringr::str_extract(
-      segment_chr,
-      stringr::regex(horizon_regex_chr, ignore_case = TRUE)
+      segment_chr, stringr::regex(horizon_regex_chr, ignore_case = TRUE)
     )
-    segment_chr <- get_without_horizon_prefix(segment_chr, horizon_chr)
-
+    segment_chr <- get_clean_temporal_segment(
+      get_without_horizon_prefix(segment_chr, horizon_chr)
+    )
     out_ls[[i]] <- tibble::tibble(
-      Time_Horizon         = horizon_chr,
-      Temporal_Result_Text = get_clean_temporal_segment(segment_chr)
+      Time_Horizon = horizon_chr,
+      Temporal_Result_Text = add_horizon_prob(segment_chr, horizon_chr, prob_tail, prob_prefix)
     )
   }
-
   dplyr::bind_rows(out_ls)
 }
+
+
 
 #' Parse Lower and Upper Uncertainty Interval Bounds and Statuses From Text
 #'

@@ -53,6 +53,7 @@ add_ce_classifications <- function(
       .study_wtp_aud_dbl = get_vec_typed(., "Study_WTP_AUD", "numeric"),
       .conv_wtp_aud_dbl  = get_vec_typed(., "Converted_WTP_AUD", "numeric"),
       .prob_ce_dbl       = prob_ce_dbl,
+      .prob_wtp_dbl = get_vec_typed(., "CE_Prob_WTP", "numeric"),
       .has_prob_lgl      = !is.na(.data$.prob_ce_dbl),
       .has_ce_ci_lgl     = !is.na(.data$.ce_lo_dbl) & !is.na(.data$.ce_hi_dbl),
       .inc_cost_dbl      = get_vec_typed(., "Incremental_Cost", "numeric"),
@@ -112,6 +113,143 @@ add_ce_classifications <- function(
         "judgement call|check with|Uncertain|Check calculated ICER"
       )
     )
+}
+
+#' Tag row-level EE types and mutually-exclusive keep flags per comparison
+#' @param tb Classified cohort tibble containing `Statistic_Type`, `Outcome_Measure`, and `Final_Result_Text`.
+#' @param ee_exclusive_chr Character vector of EE types where at most one may remain per comparison.
+#' @param ee_priority_chr Character vector ranking preferred EE types when a conflict occurs.
+#' @param treat_nb_as_cba_1L_lgl Logical scalar; if `TRUE`, maps `INMB`/`NMB` (`"NB"`) to `"CBA"`.
+#' @param inherit_dom_cua_1L_chr Scope for unlabeled `Dominant`/`Dominated` ICER inheritance (`"paper"`, `"summary_row"`, or `"none"`).
+#' @param dedup_within_cba_1L_lgl Logical scalar; if `TRUE`, keeps only the top `cba_stat_priority_chr` metric among retained CBA/NB rows.
+#' @param cba_stat_priority_chr Character vector ranking `INMB`/`NMB`/`BCR`/`ROI` when `dedup_within_cba_1L_lgl = TRUE`.
+#' @param utility_units_chr Character vector of utility outcome unit regex tokens treated as `CUA`.
+#' @param group_cols_chr Character vector of comparison-identity columns used to form grouping keys.
+#' @return Tibble `tb` with `EE_Type_Detail`, `EE_Type`, `.inherited_cua`, and `.keep_ee_lgl` added.
+#' @export
+add_ee_type_cols <- function(
+    tb,
+    ee_exclusive_chr        = c("CUA", "CBA"),
+    ee_priority_chr         = c("CUA", "CBA", "CEA"),
+    treat_nb_as_cba_1L_lgl  = TRUE,
+    inherit_dom_cua_1L_chr  = c("paper", "summary_row", "none"),
+    dedup_within_cba_1L_lgl = FALSE,
+    cba_stat_priority_chr   = c("INMB", "NMB", "BCR", "ROI"),
+    utility_units_chr       = c("qalys?", "dalys?", "halys?", "hlys?", "qale"),
+    group_cols_chr          = c("Paper_id", ".summary_row_id", "Final_Intervention",
+                                "Final_Comparator", "Time_Horizon", "Perspective")
+) {
+  inherit_dom_cua_1L_chr <- match.arg(inherit_dom_cua_1L_chr)
+  grp_cols_chr <- intersect(group_cols_chr, names(tb))
+  key_cols_chr <- paste0(".key_", grp_cols_chr)
+
+  util_re_1L <- paste0("\\b(?:", paste(utility_units_chr, collapse = "|"), ")\\b")
+  nr_re_1L   <- paste0(
+    "^(?:(?:icer|icur|bcr|roi|inmb|nmb)\\s*[:=\\-\u2013\u2014]?\\s*)?",
+    "(?:nr|not\\s+reported|n\\.?/?a\\.?)(?![a-z])"
+  )
+  nat_re_1L <- "(?:[$\u20ac\u00a3\u00a5]\\s*(?:[0-9,.]+\\s+|savings?\\s+|saved\\s+)?(?:per\\s+[a-z0-9]|/\\s*[a-z])|\\bcea\\b)"
+  dom_re_1L  <- "\\b(?:dominant|dominated)\\b"
+
+  tagged_tb <- tb |>
+    dplyr::mutate(
+      .st_up   = toupper(stringr::str_squish(dplyr::coalesce(as.character(.data$Statistic_Type), ""))),
+      .om_chr  = stringr::str_squish(dplyr::coalesce(as.character(.data$Outcome_Measure), "")),
+      .txt_chr = stringr::str_squish(dplyr::coalesce(as.character(.data$Final_Result_Text), "")),
+      .is_nr   = grepl(nr_re_1L, .data$.txt_chr, ignore.case = TRUE, perl = TRUE),
+      .is_util = (nzchar(.data$.om_chr) & grepl(util_re_1L, .data$.om_chr, ignore.case = TRUE)) |
+        (!nzchar(.data$.om_chr) & grepl(util_re_1L, .data$.txt_chr, ignore.case = TRUE)),
+      .txt_nat = grepl(nat_re_1L, .data$.txt_chr, ignore.case = TRUE, perl = TRUE),
+      .is_dom  = grepl(dom_re_1L, .data$.txt_chr, ignore.case = TRUE, perl = TRUE),
+      EE_Type_Detail = dplyr::case_when(
+        .data$.is_nr                                                      ~ "Not_Reported",
+        .data$.st_up %in% c("ICER", "ICUR") & .data$.is_util              ~ "CUA",
+        .data$.st_up %in% c("ICER", "ICUR") &
+          (nzchar(.data$.om_chr) | .data$.txt_nat)                        ~ "CEA",
+        .data$.st_up %in% c("ICER", "ICUR")                               ~ "ICER_Unk",
+        .data$.st_up %in% c("INMB", "NMB")                                ~ "NB",
+        .data$.st_up %in% c("ROI", "BCR")                                 ~ "CBA_Ratio",
+        TRUE                                                              ~ "Other"
+      )
+    )
+
+  if (inherit_dom_cua_1L_chr == "paper") {
+    tagged_tb <- tagged_tb |>
+      dplyr::group_by(.data$Paper_id) |>
+      dplyr::mutate(.ctx_cua = any(.data$EE_Type_Detail == "CUA")) |>
+      dplyr::ungroup()
+  } else if (inherit_dom_cua_1L_chr == "summary_row") {
+    tagged_tb <- tagged_tb |>
+      dplyr::group_by(.data$Paper_id, .data$.summary_row_id) |>
+      dplyr::mutate(.ctx_cua = any(.data$EE_Type_Detail == "CUA")) |>
+      dplyr::ungroup()
+  } else {
+    tagged_tb$.ctx_cua <- FALSE
+  }
+
+  tagged_tb <- tagged_tb |>
+    dplyr::mutate(
+      .inherited_cua = .data$EE_Type_Detail == "ICER_Unk" & .data$.is_dom & .data$.ctx_cua,
+      EE_Type = dplyr::case_when(
+        .data$.inherited_cua                                  ~ "CUA",
+        .data$EE_Type_Detail == "NB" & treat_nb_as_cba_1L_lgl ~ "CBA",
+        .data$EE_Type_Detail == "CBA_Ratio"                   ~ "CBA",
+        TRUE                                                  ~ .data$EE_Type_Detail
+      )
+    )
+
+  for (j in seq_along(grp_cols_chr)) {
+    col_nm <- grp_cols_chr[j]
+    tagged_tb[[key_cols_chr[j]]] <- if (col_nm == "Time_Horizon") {
+      transform_horizon_key_chr(tagged_tb[[col_nm]])
+    } else {
+      dplyr::coalesce(
+        dplyr::na_if(stringr::str_squish(tolower(as.character(tagged_tb[[col_nm]]))), ""),
+        "<NA>"
+      )
+    }
+  }
+
+  tagged_tb <- tagged_tb |>
+    dplyr::group_by(dplyr::across(dplyr::all_of(key_cols_chr))) |>
+    dplyr::mutate(
+      .in_excl = .data$EE_Type %in% ee_exclusive_chr,
+      .winner  = {
+        ep_chr <- unique(.data$EE_Type[.data$.in_excl])
+        if (length(ep_chr) > 1L) {
+          rk_int <- match(ep_chr, ee_priority_chr)
+          rk_int[is.na(rk_int)] <- length(ee_priority_chr) + 1L
+          ep_chr[order(rk_int, match(ep_chr, ee_exclusive_chr))[1L]]
+        } else if (length(ep_chr) == 1L) {
+          ep_chr[1L]
+        } else {
+          NA_character_
+        }
+      },
+      .keep_ee_lgl = !.data$.in_excl | (.data$EE_Type == .data$.winner)
+    )
+
+  if (dedup_within_cba_1L_lgl) {
+    tagged_tb <- tagged_tb |>
+      dplyr::mutate(
+        .cba_here = .data$.keep_ee_lgl & .data$EE_Type %in% c("CBA", "NB"),
+        .best_st  = if (any(.data$.cba_here)) {
+          sr_int <- match(.data$.st_up[.data$.cba_here], cba_stat_priority_chr)
+          sr_int[is.na(sr_int)] <- length(cba_stat_priority_chr) + 1L
+          .data$.st_up[.data$.cba_here][which.min(sr_int)]
+        } else {
+          NA_character_
+        },
+        .keep_ee_lgl = .data$.keep_ee_lgl & (!.data$.cba_here | .data$.st_up == .data$.best_st)
+      ) |>
+      dplyr::select(-dplyr::all_of(c(".cba_here", ".best_st")))
+  }
+
+  tagged_tb |>
+    dplyr::ungroup() |>
+    dplyr::select(-dplyr::all_of(c(key_cols_chr, ".st_up", ".om_chr", ".txt_chr",
+                                   ".is_nr", ".is_util", ".txt_nat", ".is_dom",
+                                   ".ctx_cua", ".in_excl", ".winner")))
 }
 
 #' Integrate Clinical Effectiveness Evidence Into the Cost-Effectiveness Menu
@@ -258,6 +396,53 @@ add_effectiveness_to_menu_tb <- function(ce_menu_tb, eff_tb) {
   ))
 
   combined_tb
+}
+
+#' Append a horizon-matched CE probability to a segmented result string
+#'
+#' Extracts a probability annotation matching `horizon_chr` (for example,
+#' `"96% (1-year)"` inside a shared tail such as
+#' `"81% (3-month); 96% (1-year)"`) and appends it to `seg_chr`. Spaces and
+#' hyphens in `horizon_chr` are matched interchangeably using word boundaries so
+#' `"1 year"` matches `"(1-year)"` without matching `"(31-year)"`.
+#'
+#' @param seg_chr Character scalar containing a single horizon-specific result
+#'   segment.
+#' @param horizon_chr Character scalar naming the target time horizon (for
+#'   example, `"1 year"` or `"3-month"`).
+#' @param prob_tail_chr Character scalar containing the shared probability tail
+#'   from a multi-horizon cell.
+#' @param prob_prefix_chr Character scalar label prefixed to the matched
+#'   probability. Falls back to `"CE probability"` when `NA` or empty.
+#'
+#' @return A character scalar equal to `seg_chr` with the matched probability
+#'   appended (separated by a space), or `seg_chr` unchanged if no match is
+#'   found or `horizon_chr` / `prob_tail_chr` is `NA` or empty.
+#' @keywords internal
+add_horizon_prob <- function(seg_chr, horizon_chr, prob_tail_chr, prob_prefix_chr) {
+  if (is.na(horizon_chr) || !nzchar(horizon_chr) ||
+      is.na(prob_tail_chr) || !nzchar(prob_tail_chr)) {
+    return(seg_chr)
+  }
+  h_norm  <- stringr::str_replace_all(stringr::str_squish(horizon_chr), "[\\s-]+", " ")
+  h_parts <- strsplit(h_norm, " ", fixed = TRUE)[[1]]
+  h_esc   <- paste(
+    stringr::str_replace_all(h_parts, "([\\[\\]{}()+*^$.|\\\\?-])", "\\\\\\1"),
+    collapse = "[\\s-]+"
+  )
+  p_hit <- stringr::str_extract(
+    prob_tail_chr,
+    stringr::regex(
+      paste0("\\d+(?:\\.\\d+)?%\\s*\\([^\\)]*\\b", h_esc, "\\b[^\\)]*\\)"),
+      ignore_case = TRUE
+    )
+  )
+  if (!is.na(p_hit)) {
+    lbl <- if (!is.na(prob_prefix_chr) && nzchar(prob_prefix_chr)) prob_prefix_chr else "CE probability"
+    paste0(seg_chr, " ", lbl, ": ", p_hit)
+  } else {
+    seg_chr
+  }
 }
 
 #' Attach Cleaned Intervention Descriptions From Source Tables

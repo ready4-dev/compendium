@@ -2,23 +2,69 @@
 % Please edit documentation in R/fn_update.R
 \name{update_to_filter_intl}
 \alias{update_to_filter_intl}
-\title{Filter International Evidence Cohort to In-Scope Interventions and Primary Slices}
+\title{Normalize and Deduplicate International Cost-Effectiveness Results}
 \usage{
-update_to_filter_intl(tb, qa_overrides_tb = NULL)
+update_to_filter_intl(
+  tb,
+  qa_overrides_tb = NULL,
+  normalize_perspective_1L_lgl = TRUE,
+  perspective_priority_chr = c("Healthcare", "Payer", "Societal", "Provider",
+    "Unspecified_Multi_Perspective"),
+  outcome_priority_chr = c("QALY", "DALY"),
+  dedup_order_1L_chr = c("perspective_first", "outcome_first"),
+  suppress_unknown_ce_1L_lgl = TRUE,
+  dedup_group_cols_chr = c("Paper_id", "Final_Intervention", "Final_Comparator",
+    "Time_Horizon"),
+  unknown_group_cols_chr = c("Perspective", "Outcome_Measure")
+)
 }
 \arguments{
-\item{tb}{International master evaluation tibble.}
+\item{tb}{Tibble of International cohort cost-effectiveness rows (typically
+\code{cohort_ce_ls[["intl"]][["classified_tb"]]}).}
 
-\item{qa_overrides_tb}{Optional override tibble passed to
-\code{\link[=transform_with_he_qa_overrides]{transform_with_he_qa_overrides()}} (e.g., to correct study-specific
-parser artifacts before filtering).}
+\item{qa_overrides_tb}{Optional tibble of QA overrides passed to
+\code{transform_with_he_qa_overrides()}.}
+
+\item{normalize_perspective_1L_lgl}{Logical scalar; if \code{TRUE} (default),
+stores original labels in \code{Perspective_Raw} and collapses labels matching
+\verb{^healthcare}, \verb{^payer}, or \code{societal} (case-insensitive) to canonical
+names.}
+
+\item{perspective_priority_chr}{Character vector defining perspective rank
+order (highest to lowest priority, case-insensitive). Unlisted perspectives
+tie behind all listed values. Set to \code{NULL} or \code{character(0)} to disable
+perspective-rank deduplication.}
+
+\item{outcome_priority_chr}{Character vector defining \code{Outcome_Measure} rank
+order (highest to lowest priority, case-insensitive). Unlisted values tie
+behind all listed values. Set to \code{NULL} or \code{character(0)} to disable
+outcome-rank deduplication.}
+
+\item{dedup_order_1L_chr}{Character scalar specifying tie-breaking order
+when both \code{perspective_priority_chr} and \code{outcome_priority_chr} are
+active: \code{"perspective_first"} (default) or \code{"outcome_first"}.}
+
+\item{suppress_unknown_ce_1L_lgl}{Logical scalar; if \code{TRUE} (default), drops
+rows whose \code{Cost_Effectiveness_Status} is \code{"Unknown"} (or \code{NA}) when at
+least one substantive row exists in the same group.}
+
+\item{dedup_group_cols_chr}{Character vector of columns defining a unique
+comparison for perspective/outcome deduplication. Defaults to
+\code{c("Paper_id", "Final_Intervention", "Final_Comparator", "Time_Horizon")}.}
+
+\item{unknown_group_cols_chr}{Character vector of additional grouping columns
+appended to \code{dedup_group_cols_chr} for \code{"Unknown"} suppression. Pass
+\code{character(0)} or \code{NULL} to suppress \code{"Unknown"} rows across perspectives
+and outcomes within each comparison. Defaults to
+\code{c("Perspective", "Outcome_Measure")}.}
 }
 \value{
-Filtered international tibble.
+Normalized and filtered tibble of International results.
 }
 \description{
-Harmonizes PF taxonomy categories, applies optional study-level QA overrides,
-excludes out-of-scope pharmacotherapy and neuromodulation arms, prioritizes
-perspectives (\code{Healthcare} > \code{Payer} > \code{Societal}) and outcomes (\code{QALY} > \code{DALY}),
-and removes redundant \code{"Unknown"} header stubs.
+Harmonizes PF taxonomy, optionally normalizes perspective labels, applies
+configurable perspective- and outcome-measure priority ranking, and
+optionally suppresses \code{"Unknown"} rows when substantive estimates exist in
+the same comparison group. Intervention exclusions are handled upstream in
+\code{make_cohort_ce_results_ls()}.
 }

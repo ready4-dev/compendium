@@ -7,7 +7,8 @@
 make_pooled_ce_analysis_ls(
   ingested_ls,
   cohort_ce_ls,
-  export_outputs_1L_lgl = TRUE
+  export_outputs_1L_lgl = TRUE,
+  intl_dedup_ls = NULL
 )
 }
 \arguments{
@@ -16,6 +17,12 @@ make_pooled_ce_analysis_ls(
 \item{cohort_ce_ls}{Named list of cohort-level cost-effectiveness result bundles produced by \code{make_cohort_ce_results_ls()}.}
 
 \item{export_outputs_1L_lgl}{Logical scalar; whether to write pooled analysis tables and workbooks to disk.}
+
+\item{intl_dedup_ls}{Optional named list of arguments forwarded to
+\code{update_to_filter_intl()} (for example, \code{perspective_priority_chr},
+\code{outcome_priority_chr}, \code{dedup_order_1L_chr},
+\code{suppress_unknown_ce_1L_lgl}). \code{NULL} uses \code{update_to_filter_intl()}
+defaults.}
 }
 \value{
 Named list of pooled and cohort-stratified cost-effectiveness tables.

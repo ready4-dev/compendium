@@ -10,11 +10,23 @@ make_cohort_ce_results_ls(
   export_html_1L_lgl = (cohort_1L_chr == "Australia"),
   grain_cols_chr = NULL,
   perspective_priority_chr = c("Healthcare", "Payer", "Societal"),
-  exclude_interventions_chr = if (cohort_1L_chr == "Australia") "Neuromodulation" else
-    character(0),
+  exclude_interventions_chr = character(0),
+  exclude_neuromod_1L_lgl = FALSE,
+  exclude_med_proc_1L_lgl = FALSE,
   exclude_qa_pattern_1L_chr = NULL,
+  exclude_conv_statuses_chr = NULL,
   include_reviewer_ce_1L_lgl = TRUE,
-  reviewer_ce_cols_chr = c("CE_Code_Raw", "CE_Effective_Raw")
+  reviewer_ce_cols_chr = c("CE_Code_Raw", "CE_Effective_Raw"),
+  allow_ce_only_lgl = TRUE,
+  ee_exclusive_chr = NULL,
+  ee_priority_chr = c("CUA", "CBA", "CEA"),
+  treat_nb_as_cba_1L_lgl = TRUE,
+  inherit_dom_cua_1L_chr = "paper",
+  dedup_within_cba_1L_lgl = FALSE,
+  aus_summary_file_1L_chr = "Consolidated DE_QA_AUS_30102026.xlsx",
+  aus_summary_sheet_1L_chr = "Sum Tab Interv Reclass",
+  aus_extended_file_1L_chr = "DE_extended_TEMP_realigned.rds",
+  aus_extended_sheet_1L_chr = NA_character_
 )
 }
 \arguments{
@@ -28,16 +40,73 @@ make_cohort_ce_results_ls(
 
 \item{perspective_priority_chr}{Perspective priority sequence.}
 
-\item{exclude_interventions_chr}{Intervention categories to drop from the dataset.}
+\item{exclude_interventions_chr}{Character vector of intervention labels or
+prefixes to exclude, or \code{NULL} / \code{character(0)} to exclude none. Defaults
+to \code{character(0)} (no interventions excluded by default).}
+
+\item{exclude_neuromod_1L_lgl}{Logical scalar; if \code{TRUE}, excludes
+neuromodulation arms (matching regex terms across \code{Final_Intervention} and
+\code{Class_SPT_Code}, plus International \code{Intervention_Description_Code == "Neuromodulation"}). Defaults to \code{FALSE}.}
+
+\item{exclude_med_proc_1L_lgl}{Logical scalar; if \code{TRUE}, excludes sole
+\code{"Medications and procedures (out of scope)"} rows, strips that label from
+multi-category \code{Class_PF_Category} strings, and excludes pharmacotherapy
+arms (\code{pharmacotherapy}, \code{sertraline}, \code{esketamine}, \code{ketamine}). Defaults
+to \code{FALSE}.}
 
 \item{exclude_qa_pattern_1L_chr}{Pattern defining QA flags that trigger record exclusions.}
+
+\item{exclude_conv_statuses_chr}{Character vector of \code{conversion_audit_tb}
+\code{Audit_Status} values triggering record exclusions, or \code{NULL} (default) to
+use the pipeline default (\code{c("Implausible_Conversion", "Minor_Source_Diff")}).
+Pass \code{character(0)} to disable conversion-audit exclusions.}
 
 \item{include_reviewer_ce_1L_lgl}{Logical, use reviewer assessments of cost-effectiveness where available,}
 
 \item{reviewer_ce_cols_chr}{Character vector specifying the columns that define reviewer assessments of cost-effectiveness.}
+
+\item{allow_ce_only_lgl}{Logical scalar; if \code{TRUE} (default), retains rows
+with any cost-effectiveness value, status, or reviewer code even when
+incremental cost/outcome fields are missing. If \code{FALSE}, restricts to rows
+with a complete cost-outcome-CE trio or \code{Dominant}/\code{Dominated} status.}
+
+\item{ee_exclusive_chr}{Character vector of row-level economic evaluation (EE)
+types where at most one type may remain per comparison (e.g.,
+\code{c("CUA", "CBA")}), or \code{NULL} (default) to skip EE-type deduplication.
+Evaluated via \code{\link[=make_ee_type_filter_ls]{make_ee_type_filter_ls()}}.}
+
+\item{ee_priority_chr}{Character vector ranking preferred EE types when
+multiple entries from \code{ee_exclusive_chr} appear in the same comparison
+(default \code{c("CUA", "CBA", "CEA")}).}
+
+\item{treat_nb_as_cba_1L_lgl}{Logical scalar; if \code{TRUE} (default), maps
+net-benefit rows (\code{INMB}/\code{NMB}, detailed type \code{"NB"}) to \code{"CBA"} when
+evaluating \code{ee_exclusive_chr}.}
+
+\item{inherit_dom_cua_1L_chr}{Character scalar specifying the scope
+(\code{"paper"}, \code{"summary_row"}, or \code{"none"}; default \code{"paper"}) over which unlabelled
+\code{Dominant}/\code{Dominated} ICER rows (\code{"ICER_Unk"}) inherit \code{"CUA"} when a
+\code{CUA} row is present.}
+
+\item{dedup_within_cba_1L_lgl}{Logical scalar; if \code{TRUE}, retains only the
+highest-priority statistic type among surviving \code{CBA}/\code{NB} rows per
+comparison using \code{\link[=add_ee_type_cols]{add_ee_type_cols()}}'s default \code{cba_stat_priority_chr}
+(\code{c("INMB", "NMB", "BCR", "ROI")}). Default is \code{FALSE}.}
+
+\item{aus_summary_file_1L_chr}{Name of file with Australian summary input data.}
+
+\item{aus_summary_sheet_1L_chr}{Name of sheet (if any) of excel workbook containing Australian summary input data.}
+
+\item{aus_extended_file_1L_chr}{Name of file with Australian extended input data.}
+
+\item{aus_extended_sheet_1L_chr}{Name of sheet (if any) of excel workbook containing Australian extended input data.}
 }
 \value{
-Named list containing cleaned data, classified comparisons, and summary tables for the cohort.
+Named list containing \code{cfg_ls}, \code{pipe_ls}, \code{clean_tb},
+\code{classified_tb}, \code{summary_tb}, \code{html_path_1L}, \code{qa_audit_ls}
+(International only; otherwise \code{NULL}), and \code{ee_dropped_tb} (tibble of
+rows removed by \code{\link[=make_ee_type_filter_ls]{make_ee_type_filter_ls()}}, or \code{NULL} when
+\code{ee_exclusive_chr} is \code{NULL}).
 }
 \description{
 Runs cleaning, classification, summary aggregation, and optional HTML export for a single study cohort.

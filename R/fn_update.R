@@ -398,13 +398,15 @@ update_to_clean_filtered_catalogue_tb <- function(joined_tb, pipe_res_ls, config
     dplyr::ungroup() %>%
     dplyr::filter(
       .data[[".keep_persp_lgl"]],
-      # keep the existing `if (allow_ce_only_lgl) .data[[".has_any_ce"]] ...` condition verbatim here
+      if (allow_ce_only_lgl) {
+        .data[[".has_any_ce"]]
+      } else {
+        .data[[".has_complete_trio"]] | .data[[".is_dom_sub"]]
+      }
     ) %>%
-    dplyr::select(
-      -tidyselect::any_of(c(
-        ".persp_key", ".persp_rank_int", ".best_persp_rank_int", ".keep_persp_lgl"
-      ))
-    )
+    dplyr::select(-tidyselect::any_of(c(
+      ".persp_key", ".persp_rank_int", ".best_persp_rank_int", ".keep_persp_lgl"
+    )))
 
   if (length(config_ls[["exclude_interventions_chr"]]) > 0L) {
     excl_pat_1L_chr <- paste0("^(", paste(stringr::str_escape(config_ls[["exclude_interventions_chr"]]), collapse = "|"), ")")
@@ -412,10 +414,12 @@ update_to_clean_filtered_catalogue_tb <- function(joined_tb, pipe_res_ls, config
       dplyr::filter(!stringr::str_detect(dplyr::coalesce(get_vec_typed(., "Final_Intervention", "character"), ""), excl_pat_1L_chr))
   }
 
-  if (nzchar(config_ls[["exclude_qa_pattern_1L_chr"]])) {
+  qa_pat_1L_chr <- config_ls[["exclude_qa_pattern_1L_chr"]]
+  if (!is.null(qa_pat_1L_chr) && length(qa_pat_1L_chr) == 1L &&
+      !is.na(qa_pat_1L_chr) && nzchar(qa_pat_1L_chr)) {
     qa_chr <- dplyr::coalesce(get_vec_typed(prep_tb, "QA_Flags", "character"), "")
     prep_tb <- prep_tb %>%
-      dplyr::filter(!stringr::str_detect(qa_chr, config_ls[["exclude_qa_pattern_1L_chr"]]))
+      dplyr::filter(!stringr::str_detect(qa_chr, qa_pat_1L_chr))
   }
 
   conv_audit_tb <- pipe_res_ls[["stage4_ls"]][["conversion_audit_tb"]]
@@ -445,26 +449,95 @@ update_to_clean_filtered_catalogue_tb <- function(joined_tb, pipe_res_ls, config
   prep_tb
 }
 
-#' Filter International Evidence Cohort to In-Scope Interventions and Primary Slices
+#' Normalize and Deduplicate International Cost-Effectiveness Results
 #'
-#' Harmonizes PF taxonomy categories, applies optional study-level QA overrides,
-#' excludes out-of-scope pharmacotherapy and neuromodulation arms, prioritizes
-#' perspectives (`Healthcare` > `Payer` > `Societal`) and outcomes (`QALY` > `DALY`),
-#' and removes redundant `"Unknown"` header stubs.
+#' Harmonizes PF taxonomy, optionally normalizes perspective labels, applies
+#' configurable perspective- and outcome-measure priority ranking, and
+#' optionally suppresses `"Unknown"` rows when substantive estimates exist in
+#' the same comparison group. Intervention exclusions are handled upstream in
+#' `make_cohort_ce_results_ls()`.
 #'
-#' @param tb International master evaluation tibble.
-#' @param qa_overrides_tb Optional override tibble passed to
-#'   [transform_with_he_qa_overrides()] (e.g., to correct study-specific
-#'   parser artifacts before filtering).
+#' @param tb Tibble of International cohort cost-effectiveness rows (typically
+#'   `cohort_ce_ls[["intl"]][["classified_tb"]]`).
+#' @param qa_overrides_tb Optional tibble of QA overrides passed to
+#'   `transform_with_he_qa_overrides()`.
+#' @param normalize_perspective_1L_lgl Logical scalar; if `TRUE` (default),
+#'   stores original labels in `Perspective_Raw` and collapses labels matching
+#'   `^healthcare`, `^payer`, or `societal` (case-insensitive) to canonical
+#'   names.
+#' @param perspective_priority_chr Character vector defining perspective rank
+#'   order (highest to lowest priority, case-insensitive). Unlisted perspectives
+#'   tie behind all listed values. Set to `NULL` or `character(0)` to disable
+#'   perspective-rank deduplication.
+#' @param outcome_priority_chr Character vector defining `Outcome_Measure` rank
+#'   order (highest to lowest priority, case-insensitive). Unlisted values tie
+#'   behind all listed values. Set to `NULL` or `character(0)` to disable
+#'   outcome-rank deduplication.
+#' @param dedup_order_1L_chr Character scalar specifying tie-breaking order
+#'   when both `perspective_priority_chr` and `outcome_priority_chr` are
+#'   active: `"perspective_first"` (default) or `"outcome_first"`.
+#' @param suppress_unknown_ce_1L_lgl Logical scalar; if `TRUE` (default), drops
+#'   rows whose `Cost_Effectiveness_Status` is `"Unknown"` (or `NA`) when at
+#'   least one substantive row exists in the same group.
+#' @param dedup_group_cols_chr Character vector of columns defining a unique
+#'   comparison for perspective/outcome deduplication. Defaults to
+#'   `c("Paper_id", "Final_Intervention", "Final_Comparator", "Time_Horizon")`.
+#' @param unknown_group_cols_chr Character vector of additional grouping columns
+#'   appended to `dedup_group_cols_chr` for `"Unknown"` suppression. Pass
+#'   `character(0)` or `NULL` to suppress `"Unknown"` rows across perspectives
+#'   and outcomes within each comparison. Defaults to
+#'   `c("Perspective", "Outcome_Measure")`.
 #'
-#' @return Filtered international tibble.
+#' @return Normalized and filtered tibble of International results.
 #' @export
-update_to_filter_intl <- function(tb, qa_overrides_tb = NULL) {
-  neuromod_med_pat_1L_chr <- paste0(
-    "(neuromodulation|\\bect\\b|electroconvulsive|\\brtms\\b|\\bitbs\\b|\\bdtms\\b|\\btdcs\\b|",
-    "transcranial|deep brain|\\bdbs\\b|neurofeedback|vagus nerve|cranial electrostimulation|",
-    "alpha-stim|^pharmacotherapy$|\\bsertraline\\b|\\besketamine\\b|\\bketamine\\b)"
-  )
+update_to_filter_intl <- function(
+    tb,
+    qa_overrides_tb = NULL,
+    normalize_perspective_1L_lgl = TRUE,
+    perspective_priority_chr = c("Healthcare", "Payer", "Societal", "Provider", "Unspecified_Multi_Perspective"),
+    outcome_priority_chr = c("QALY", "DALY"),
+    dedup_order_1L_chr = c("perspective_first", "outcome_first"),
+    suppress_unknown_ce_1L_lgl = TRUE,
+    dedup_group_cols_chr = c("Paper_id", "Final_Intervention", "Final_Comparator", "Time_Horizon"),
+    unknown_group_cols_chr = c("Perspective", "Outcome_Measure")
+) {
+  dedup_order_1L_chr <- match.arg(dedup_order_1L_chr)
+
+  for (flag_nm in c("normalize_perspective_1L_lgl", "suppress_unknown_ce_1L_lgl")) {
+    val <- get(flag_nm, inherits = FALSE)
+    if (!is.logical(val) || length(val) != 1L || is.na(val)) {
+      stop("`", flag_nm, "` must be TRUE or FALSE.", call. = FALSE)
+    }
+  }
+
+  clean_prio_chr <- function(x, arg_nm) {
+    if (is.null(x) || length(x) == 0L) return(character(0))
+    if (!is.character(x)) {
+      stop("`", arg_nm, "` must be a character vector or NULL.", call. = FALSE)
+    }
+    unique(stringr::str_squish(x[!is.na(x) & nzchar(stringr::str_squish(x))]))
+  }
+
+  persp_prio_chr <- clean_prio_chr(perspective_priority_chr, "perspective_priority_chr")
+  out_prio_chr   <- clean_prio_chr(outcome_priority_chr, "outcome_priority_chr")
+
+  if (!is.null(dedup_group_cols_chr) && !is.character(dedup_group_cols_chr)) {
+    stop("`dedup_group_cols_chr` must be a character vector or NULL.", call. = FALSE)
+  }
+  if (!is.null(unknown_group_cols_chr) && !is.character(unknown_group_cols_chr)) {
+    stop("`unknown_group_cols_chr` must be a character vector or NULL.", call. = FALSE)
+  }
+
+  eff_dedup_grp_chr <- if (is.null(dedup_group_cols_chr)) {
+    character(0)
+  } else {
+    unique(dedup_group_cols_chr[!is.na(dedup_group_cols_chr) & nzchar(dedup_group_cols_chr)])
+  }
+  eff_unk_extra_chr <- if (is.null(unknown_group_cols_chr)) {
+    character(0)
+  } else {
+    unique(unknown_group_cols_chr[!is.na(unknown_group_cols_chr) & nzchar(unknown_group_cols_chr)])
+  }
 
   work_tb <- if (!is.null(qa_overrides_tb) && nrow(qa_overrides_tb) > 0L) {
     transform_with_he_qa_overrides(tb, qa_overrides_tb)
@@ -473,76 +546,86 @@ update_to_filter_intl <- function(tb, qa_overrides_tb = NULL) {
   }
 
   out_tb <- work_tb %>%
-    transform_to_harmonize_pf_taxonomy() %>%
-    dplyr::mutate(
-      Perspective_Raw = .data[["Perspective"]],
-      Perspective = dplyr::case_when(
-        stringr::str_detect(.data[["Perspective"]], stringr::regex("^healthcare", ignore_case = TRUE)) ~ "Healthcare",
-        stringr::str_detect(.data[["Perspective"]], stringr::regex("^payer", ignore_case = TRUE))      ~ "Payer",
-        stringr::str_detect(.data[["Perspective"]], stringr::regex("societal", ignore_case = TRUE))    ~ "Societal",
-        TRUE ~ .data[["Perspective"]]
-      ),
-      .persp_rank = dplyr::case_when(
-        .data[["Perspective"]] == "Healthcare"                    ~ 1L,
-        .data[["Perspective"]] == "Payer"                         ~ 2L,
-        .data[["Perspective"]] == "Societal"                      ~ 3L,
-        .data[["Perspective"]] == "Provider"                      ~ 4L,
-        .data[["Perspective"]] == "Unspecified_Multi_Perspective" ~ 5L,
-        TRUE                                                      ~ 6L
-      ),
-      .out_rank = dplyr::case_when(
-        toupper(dplyr::coalesce(.data[["Outcome_Measure"]], "")) == "QALY" ~ 1L,
-        toupper(dplyr::coalesce(.data[["Outcome_Measure"]], "")) == "DALY" ~ 2L,
-        TRUE                                                               ~ 3L
-      ),
-      .is_sole_med_proc = !is.na(.data[["Class_PF_Category"]]) &
-        stringr::str_squish(.data[["Class_PF_Category"]]) == "Medications and procedures (out of scope)",
-      .is_neuromod_or_med_arm = stringr::str_detect(
-        paste(
-          dplyr::coalesce(.data[["Final_Intervention"]], ""),
-          dplyr::coalesce(.data[["Class_SPT_Code"]], "")
-        ),
-        stringr::regex(neuromod_med_pat_1L_chr, ignore_case = TRUE)
-      ),
-      Class_PF_Category = dplyr::if_else(
-        !is.na(.data[["Class_PF_Category"]]) & !.data[[".is_sole_med_proc"]],
-        stringr::str_squish(
-          stringr::str_remove_all(
-            .data[["Class_PF_Category"]],
-            "(^|\\s*\\|\\s*)Medications and procedures \\(out of scope\\)(\\s*\\|\\s*|$)"
-          )
-        ),
-        .data[["Class_PF_Category"]]
-      ),
-      Class_PF_Category = dplyr::na_if(.data[["Class_PF_Category"]], "")
-    ) %>%
-    dplyr::filter(!.data[[".is_sole_med_proc"]], !.data[[".is_neuromod_or_med_arm"]]) %>%
-    dplyr::group_by(
-      .data[["Paper_id"]],
-      .data[["Final_Intervention"]],
-      .data[["Final_Comparator"]],
-      .data[["Time_Horizon"]]
-    ) %>%
-    dplyr::filter(.data[[".persp_rank"]] == min(.data[[".persp_rank"]], na.rm = TRUE)) %>%
-    dplyr::filter(.data[[".out_rank"]] == min(.data[[".out_rank"]], na.rm = TRUE)) %>%
-    dplyr::ungroup() %>%
-    dplyr::group_by(
-      .data[["Paper_id"]],
-      .data[["Final_Intervention"]],
-      .data[["Final_Comparator"]],
-      .data[["Time_Horizon"]],
-      .data[["Perspective"]],
-      .data[["Outcome_Measure"]]
-    ) %>%
-    dplyr::mutate(
-      .has_substantive_ce = any(
-        dplyr::coalesce(.data[["Cost_Effectiveness_Status"]], "Unknown") != "Unknown" |
-          !is.na(.data[["Cost_Effectiveness_Value"]])
+    transform_to_harmonize_pf_taxonomy()
+
+  if (isTRUE(normalize_perspective_1L_lgl) && "Perspective" %in% names(out_tb)) {
+    out_tb <- out_tb %>%
+      dplyr::mutate(
+        Perspective_Raw = .data[["Perspective"]],
+        Perspective = dplyr::case_when(
+          stringr::str_detect(.data[["Perspective"]], stringr::regex("^healthcare", ignore_case = TRUE)) ~ "Healthcare",
+          stringr::str_detect(.data[["Perspective"]], stringr::regex("^payer", ignore_case = TRUE))      ~ "Payer",
+          stringr::str_detect(.data[["Perspective"]], stringr::regex("societal", ignore_case = TRUE))    ~ "Societal",
+          TRUE ~ .data[["Perspective"]]
+        )
       )
-    ) %>%
-    dplyr::filter(!.data[[".has_substantive_ce"]] | dplyr::coalesce(.data[["Cost_Effectiveness_Status"]], "Unknown") != "Unknown") %>%
-    dplyr::ungroup() %>%
-    dplyr::select(-".persp_rank", -".out_rank", -".is_sole_med_proc", -".is_neuromod_or_med_arm", -".has_substantive_ce")
+  }
+
+  run_rank_dedup_lgl <- (length(persp_prio_chr) > 0L || length(out_prio_chr) > 0L) && nrow(out_tb) > 0L
+  if (run_rank_dedup_lgl) {
+    if (length(eff_dedup_grp_chr) == 0L) {
+      stop("`dedup_group_cols_chr` must contain at least one column when ranking is enabled.", call. = FALSE)
+    }
+    missing_grp_chr <- setdiff(eff_dedup_grp_chr, names(out_tb))
+    if (length(missing_grp_chr) > 0L) {
+      stop("Missing `dedup_group_cols_chr` column(s) in `tb`: ",
+           paste(missing_grp_chr, collapse = ", "), call. = FALSE)
+    }
+
+    filter_by_persp <- function(df) {
+      if (length(persp_prio_chr) == 0L || !"Perspective" %in% names(df)) return(df)
+      p_key  <- stringr::str_squish(tolower(dplyr::coalesce(as.character(df[["Perspective"]]), "")))
+      p_rank <- match(p_key, tolower(persp_prio_chr))
+      p_rank[is.na(p_rank)] <- length(persp_prio_chr) + 1L
+      df %>%
+        dplyr::mutate(.persp_rank = p_rank) %>%
+        dplyr::group_by(dplyr::across(dplyr::all_of(eff_dedup_grp_chr))) %>%
+        dplyr::filter(.data[[".persp_rank"]] == min(.data[[".persp_rank"]], na.rm = TRUE)) %>%
+        dplyr::ungroup() %>%
+        dplyr::select(-".persp_rank")
+    }
+
+    filter_by_outcome <- function(df) {
+      if (length(out_prio_chr) == 0L || !"Outcome_Measure" %in% names(df)) return(df)
+      o_key  <- toupper(stringr::str_squish(dplyr::coalesce(as.character(df[["Outcome_Measure"]]), "")))
+      o_rank <- match(o_key, toupper(out_prio_chr))
+      o_rank[is.na(o_rank)] <- length(out_prio_chr) + 1L
+      df %>%
+        dplyr::mutate(.out_rank = o_rank) %>%
+        dplyr::group_by(dplyr::across(dplyr::all_of(eff_dedup_grp_chr))) %>%
+        dplyr::filter(.data[[".out_rank"]] == min(.data[[".out_rank"]], na.rm = TRUE)) %>%
+        dplyr::ungroup() %>%
+        dplyr::select(-".out_rank")
+    }
+
+    if (dedup_order_1L_chr == "perspective_first") {
+      out_tb <- out_tb %>% filter_by_persp() %>% filter_by_outcome()
+    } else {
+      out_tb <- out_tb %>% filter_by_outcome() %>% filter_by_persp()
+    }
+  }
+
+  if (isTRUE(suppress_unknown_ce_1L_lgl) && nrow(out_tb) > 0L) {
+    unk_grp_chr <- intersect(unique(c(eff_dedup_grp_chr, eff_unk_extra_chr)), names(out_tb))
+    if (length(unk_grp_chr) > 0L && "Cost_Effectiveness_Status" %in% names(out_tb)) {
+      has_val_lgl <- if ("Cost_Effectiveness_Value" %in% names(out_tb)) {
+        !is.na(out_tb[["Cost_Effectiveness_Value"]])
+      } else {
+        rep(FALSE, nrow(out_tb))
+      }
+      is_known_status_lgl <- dplyr::coalesce(as.character(out_tb[["Cost_Effectiveness_Status"]]), "Unknown") != "Unknown"
+
+      out_tb <- out_tb %>%
+        dplyr::mutate(
+          .is_known_status = is_known_status_lgl,
+          .is_substantive  = is_known_status_lgl | has_val_lgl
+        ) %>%
+        dplyr::group_by(dplyr::across(dplyr::all_of(unk_grp_chr))) %>%
+        dplyr::filter(!any(.data[[".is_substantive"]]) | .data[[".is_known_status"]]) %>%
+        dplyr::ungroup() %>%
+        dplyr::select(-".is_known_status", -".is_substantive")
+    }
+  }
 
   out_tb
 }

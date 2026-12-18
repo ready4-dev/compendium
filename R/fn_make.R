@@ -79,10 +79,171 @@ make_active_menu_codebook_tb <- function(menu_tb, source_hq_desc_tb, col_map_ls,
         .data[["Excel_Label"]],
         .data[["Excel_Label_Any"]],
         .data[["Supp_Label"]],
-        "— (Definition not found in codebook)"
+        "\u2014 (Definition not found in codebook)"
       )
     ) %>%
     dplyr::distinct(.data[["Domain"]], .data[["Code"]], .keep_all = TRUE)
+}
+
+#' Flag active algorithm vs. reviewer contradictions (Report 2)
+#'
+#' Strictly skips escalated rows (CE_Needs_Escalation_lgl == TRUE) and NA
+#' algorithmic classifications.
+#'
+#' @param cohort_ce_ls Output from make_cohort_ce_results_ls().
+#' @param cohort_1L_chr "Australia" or "International".
+#' @param aus_class_tb Required for Australia (ingested_ls$aus_classifications_tb).
+#' @param algo_col_1L_chr Column holding pre-reviewer algorithmic verdict.
+#' @param esc_col_1L_chr Column for holding escalation verdict.
+#' @return Tibble of genuine active-algorithm vs. reviewer contradictions.
+#' @export
+make_algo_reviewer_diff_tb <- function(cohort_ce_ls,
+                                       cohort_1L_chr,
+                                       aus_class_tb = NULL,
+                                       algo_col_1L_chr = "CE_Classification",
+                                       esc_col_1L_chr = "CE_Needs_Escalation_lgl") {
+  tb <- cohort_ce_ls$classified_tb
+  norm_ce <- function(x) {
+    s <- tolower(trimws(dplyr::coalesce(as.character(x), "")))
+    dplyr::case_when(
+      grepl("^yes\\b", s) | s == "ce"                    ~ "CE",
+      grepl("^no\\b", s) | s %in% c("not ce", "non-ce") ~ "Not CE",
+      grepl("margin", s)                                ~ "Marginally CE",
+      s %in% c("uncertain", "?", "inconclusive")        ~ "Uncertain",
+      TRUE                                              ~ NA_character_
+    )
+  }
+
+  esc_lgl <- if (esc_col_1L_chr %in% names(tb)) {
+    dplyr::coalesce(as.logical(tb[[esc_col_1L_chr]]), FALSE)
+  } else {
+    warning("Escalation column '", esc_col_1L_chr, "' not found; treating all rows as non-escalated.", call. = FALSE)
+    rep(FALSE, nrow(tb))
+  }
+
+  # Keep ONLY active, non-escalated algorithmic judgments (also drops "Escalate" / NA via norm_ce)
+  active_tb <- tb[!esc_lgl & !is.na(tb[[algo_col_1L_chr]]), , drop = FALSE] |>
+    dplyr::mutate(.algo_norm = norm_ce(.data[[algo_col_1L_chr]])) |>
+    dplyr::filter(!is.na(.data$.algo_norm))
+
+  if (identical(cohort_1L_chr, "Australia")) {
+    if (is.null(aus_class_tb)) {
+      stop("aus_class_tb is required when cohort_1L_chr == 'Australia'.", call. = FALSE)
+    }
+    rev_tb <- aus_class_tb |>
+      dplyr::transmute(
+        Paper_id  = as.character(.data$paper_id),
+        .rev_raw  = as.character(.data[["Cost-effective"]]),
+        .rev_norm = norm_ce(.data[["Cost-effective"]])
+      ) |>
+      dplyr::group_by(.data$Paper_id) |>
+      dplyr::summarise(
+        Reviewer_Verdicts = paste(sort(unique(stats::na.omit(.data$.rev_norm))), collapse = ", "),
+        .rev_list         = list(unique(stats::na.omit(.data$.rev_norm))),
+        .groups = "drop"
+      )
+
+    algo_paper <- active_tb |>
+      dplyr::group_by(.data$Paper_id) |>
+      dplyr::summarise(
+        Author_Year    = dplyr::first(dplyr::coalesce(.data$Author_Year, NA_character_)),
+        Active_Algo    = paste(sort(unique(.data$.algo_norm)), collapse = ", "),
+        .algo_list     = list(unique(.data$.algo_norm)),
+        n_active_rows  = dplyr::n(),
+        .groups = "drop"
+      )
+
+    # TRUE only if the reviewer workbook actually uses a "Marginally CE" label
+    rev_has_marginal <- any(unlist(rev_tb$.rev_list) == "Marginally CE")
+
+    return(
+      dplyr::inner_join(algo_paper, rev_tb, by = "Paper_id") |>
+        dplyr::rowwise() |>
+        dplyr::mutate(
+          .unmatched = list(setdiff(.data$.algo_list, .data$.rev_list)),
+          Has_Unmatched_Algo = length(.data$.unmatched) > 0L,
+          Hard_Flip = length(.data$.rev_list) > 0L && (
+            ("CE" %in% .data$.algo_list && all(.data$.rev_list == "Not CE")) ||
+              ("Not CE" %in% .data$.algo_list && all(.data$.rev_list == "CE")) ||
+              ("Not CE" %in% .data$.algo_list && !("Not CE" %in% .data$.rev_list) &&
+                 "CE" %in% .data$.rev_list)
+          ),
+          Schema_Label_Only = !rev_has_marginal &&
+            identical(.data$.unmatched, "Marginally CE") &&
+            ("CE" %in% .data$.rev_list)
+        ) |>
+        dplyr::ungroup() |>
+        dplyr::filter(.data$Has_Unmatched_Algo) |>
+        dplyr::transmute(
+          Cohort             = cohort_1L_chr,
+          Paper_id           = .data$Paper_id,
+          Author_Year        = .data$Author_Year,
+          Active_Algo        = .data$Active_Algo,
+          Reviewer_Verdicts  = .data$Reviewer_Verdicts,
+          n_active_rows      = .data$n_active_rows,
+          Contradiction_Type = dplyr::case_when(
+            .data$Hard_Flip         ~ "Hard_Flip_Or_Missing_NotCE",
+            .data$Schema_Label_Only ~ "Schema_Label_Diff",
+            TRUE                    ~ "Soft_Or_Label_Shift"
+          )
+        ) |>
+        dplyr::arrange(.data$Contradiction_Type, .data$Paper_id)
+    )
+  }
+
+  # International: check row-level against CE_Code_Reviewer
+  if (!"CE_Code_Reviewer" %in% names(active_tb)) {
+    warning("CE_Code_Reviewer not found in classified_tb; returning empty tibble.", call. = FALSE)
+    return(tibble::tibble())
+  }
+  if (identical(algo_col_1L_chr, "CE_Classification")) {
+    warning("In INTL, CE_Classification may mirror CE_Code_Reviewer; pass the pre-reviewer algorithmic column via algo_col_1L_chr if available.", call. = FALSE)
+  }
+
+  wta_re <- "per\\s*(qaly|daly)\\s*(lost|loss)\\b"
+  non_util <- is.na(active_tb$Outcome_Measure) |
+    !(toupper(trimws(as.character(active_tb$Outcome_Measure))) %in% c("QALY", "DALY"))
+
+  diff_active <- active_tb |>
+    dplyr::mutate(
+      .rev_norm = norm_ce(.data$CE_Code_Reviewer),
+      .is_wta   = grepl(wta_re, dplyr::coalesce(.data$Final_Result_Text, ""), ignore.case = TRUE),
+      .non_util = non_util
+    ) |>
+    dplyr::filter(!is.na(.data$.rev_norm), .data$.algo_norm != .data$.rev_norm) |>
+    dplyr::transmute(
+      Cohort             = cohort_1L_chr,
+      Paper_id           = as.character(.data$Paper_id),
+      Author_Year        = as.character(dplyr::coalesce(.data$Author_Year, NA_character_)),
+      Active_Algo        = .data$.algo_norm,
+      Reviewer_Verdicts  = .data$.rev_norm,
+      n_active_rows      = 1L,
+      Contradiction_Type = dplyr::case_when(
+        .data$.is_wta                                       ~ "Algorithm_WTA_Trap",
+        .data$.algo_norm == "CE" & .data$.non_util          ~ "Algorithm_Non_Utility_Scale",
+        (.data$.algo_norm == "CE" & .data$.rev_norm == "Not CE") |
+          (.data$.algo_norm == "Not CE" & .data$.rev_norm == "CE") ~ "Hard_Flip",
+        TRUE                                                ~ "Soft_Or_Label_Shift"
+      )
+    )
+
+  # Also surface Dominant rows dropped as NA by the algorithm (catches 5477)
+  na_dom <- tb[is.na(tb[[algo_col_1L_chr]]) &
+                 dplyr::coalesce(tb$Cost_Effectiveness_Status, "") == "Dominant", , drop = FALSE]
+  if (nrow(na_dom) > 0L) {
+    na_dom_out <- na_dom |>
+      dplyr::transmute(
+        Cohort             = cohort_1L_chr,
+        Paper_id           = as.character(.data$Paper_id),
+        Author_Year        = as.character(dplyr::coalesce(.data$Author_Year, NA_character_)),
+        Active_Algo        = "NA_Dropped",
+        Reviewer_Verdicts  = norm_ce(.data$CE_Code_Reviewer),
+        n_active_rows      = 1L,
+        Contradiction_Type = "Algo_NA_On_Dominant"
+      )
+    diff_active <- dplyr::bind_rows(diff_active, na_dom_out)
+  }
+  diff_active
 }
 
 #' Build All Prevention First Summary Tables
@@ -407,12 +568,57 @@ make_clean_inter_txt <- function(x_chr) {
 #' @param export_html_1L_lgl Logical scalar; whether to write standalone HTML tables for the cohort bundle.
 #' @param grain_cols_chr Character vector specifying the columns that define the grain the represent a unique strata.
 #' @param perspective_priority_chr Perspective priority sequence.
-#' @param exclude_interventions_chr Intervention categories to drop from the dataset.
+#' @param exclude_interventions_chr Character vector of intervention labels or
+#'   prefixes to exclude, or `NULL` / `character(0)` to exclude none. Defaults
+#'   to `character(0)` (no interventions excluded by default).
+#' @param exclude_neuromod_1L_lgl Logical scalar; if `TRUE`, excludes
+#'   neuromodulation arms (matching regex terms across `Final_Intervention` and
+#'   `Class_SPT_Code`, plus International `Intervention_Description_Code ==
+#'   "Neuromodulation"`). Defaults to `FALSE`.
+#' @param exclude_med_proc_1L_lgl Logical scalar; if `TRUE`, excludes sole
+#'   `"Medications and procedures (out of scope)"` rows, strips that label from
+#'   multi-category `Class_PF_Category` strings, and excludes pharmacotherapy
+#'   arms (`pharmacotherapy`, `sertraline`, `esketamine`, `ketamine`). Defaults
+#'   to `FALSE`.
 #' @param exclude_qa_pattern_1L_chr Pattern defining QA flags that trigger record exclusions.
+#' @param exclude_conv_statuses_chr Character vector of `conversion_audit_tb`
+#'   `Audit_Status` values triggering record exclusions, or `NULL` (default) to
+#'   use the pipeline default (`c("Implausible_Conversion", "Minor_Source_Diff")`).
+#'   Pass `character(0)` to disable conversion-audit exclusions.
 #' @param include_reviewer_ce_1L_lgl Logical, use reviewer assessments of cost-effectiveness where available,
 #' @param reviewer_ce_cols_chr Character vector specifying the columns that define reviewer assessments of cost-effectiveness.
+#' @param allow_ce_only_lgl Logical scalar; if `TRUE` (default), retains rows
+#'   with any cost-effectiveness value, status, or reviewer code even when
+#'   incremental cost/outcome fields are missing. If `FALSE`, restricts to rows
+#'   with a complete cost-outcome-CE trio or `Dominant`/`Dominated` status.
+#' @param ee_exclusive_chr Character vector of row-level economic evaluation (EE)
+#'   types where at most one type may remain per comparison (e.g.,
+#'   `c("CUA", "CBA")`), or `NULL` (default) to skip EE-type deduplication.
+#'   Evaluated via [make_ee_type_filter_ls()].
+#' @param ee_priority_chr Character vector ranking preferred EE types when
+#'   multiple entries from `ee_exclusive_chr` appear in the same comparison
+#'   (default `c("CUA", "CBA", "CEA")`).
+#' @param treat_nb_as_cba_1L_lgl Logical scalar; if `TRUE` (default), maps
+#'   net-benefit rows (`INMB`/`NMB`, detailed type `"NB"`) to `"CBA"` when
+#'   evaluating `ee_exclusive_chr`.
+#' @param inherit_dom_cua_1L_chr Character scalar specifying the scope
+#'   (`"paper"`, `"summary_row"`, or `"none"`; default `"paper"`) over which unlabelled
+#'   `Dominant`/`Dominated` ICER rows (`"ICER_Unk"`) inherit `"CUA"` when a
+#'   `CUA` row is present.
+#' @param dedup_within_cba_1L_lgl Logical scalar; if `TRUE`, retains only the
+#'   highest-priority statistic type among surviving `CBA`/`NB` rows per
+#'   comparison using [add_ee_type_cols()]'s default `cba_stat_priority_chr`
+#'   (`c("INMB", "NMB", "BCR", "ROI")`). Default is `FALSE`.
+#' @param aus_summary_file_1L_chr Name of file with Australian summary input data.
+#' @param aus_summary_sheet_1L_chr Name of sheet (if any) of excel workbook containing Australian summary input data.
+#' @param aus_extended_file_1L_chr Name of file with Australian extended input data.
+#' @param aus_extended_sheet_1L_chr Name of sheet (if any) of excel workbook containing Australian extended input data.
 #'
-#' @return Named list containing cleaned data, classified comparisons, and summary tables for the cohort.
+#' @return Named list containing `cfg_ls`, `pipe_ls`, `clean_tb`,
+#'   `classified_tb`, `summary_tb`, `html_path_1L`, `qa_audit_ls`
+#'   (International only; otherwise `NULL`), and `ee_dropped_tb` (tibble of
+#'   rows removed by [make_ee_type_filter_ls()], or `NULL` when
+#'   `ee_exclusive_chr` is `NULL`).
 #' @export
 make_cohort_ce_results_ls <- function(
     cohort_1L_chr,
@@ -420,12 +626,35 @@ make_cohort_ce_results_ls <- function(
     export_html_1L_lgl          = (cohort_1L_chr == "Australia"),
     grain_cols_chr              = NULL,
     perspective_priority_chr    = c("Healthcare", "Payer", "Societal"),
-    exclude_interventions_chr   = if (cohort_1L_chr == "Australia") "Neuromodulation" else character(0),
+    exclude_interventions_chr   = character(0),
+    exclude_neuromod_1L_lgl     = FALSE,
+    exclude_med_proc_1L_lgl     = FALSE,
     exclude_qa_pattern_1L_chr   = NULL,
+    exclude_conv_statuses_chr   = NULL,
     include_reviewer_ce_1L_lgl  = TRUE,
-    reviewer_ce_cols_chr        = c("CE_Code_Raw", "CE_Effective_Raw")
+    reviewer_ce_cols_chr        = c("CE_Code_Raw", "CE_Effective_Raw"),
+    allow_ce_only_lgl           = TRUE,
+    ee_exclusive_chr            = NULL,
+    ee_priority_chr             = c("CUA", "CBA", "CEA"),
+    treat_nb_as_cba_1L_lgl      = TRUE,
+    inherit_dom_cua_1L_chr      = "paper",
+    dedup_within_cba_1L_lgl     = FALSE,
+    aus_summary_file_1L_chr     = "Consolidated DE_QA_AUS_30102026.xlsx",
+    aus_summary_sheet_1L_chr    = "Sum Tab Interv Reclass", #"Sum Table by interven (Cleaned)",
+    aus_extended_file_1L_chr    = "DE_extended_TEMP_realigned.rds",    #"Consolidated DE_QA_AUS_30102026.xlsx",
+    aus_extended_sheet_1L_chr   = NA_character_#"Extract DE"
 ) {
   paths_ls <- ingested_ls[["paths_ls"]]
+  if (!is.logical(exclude_neuromod_1L_lgl) ||
+      length(exclude_neuromod_1L_lgl) != 1L ||
+      is.na(exclude_neuromod_1L_lgl)) {
+    stop("`exclude_neuromod_1L_lgl` must be TRUE or FALSE.", call. = FALSE)
+  }
+  if (!is.logical(exclude_med_proc_1L_lgl) ||
+      length(exclude_med_proc_1L_lgl) != 1L ||
+      is.na(exclude_med_proc_1L_lgl)) {
+    stop("`exclude_med_proc_1L_lgl` must be TRUE or FALSE.", call. = FALSE)
+  }
 
   if (!is.null(exclude_interventions_chr) && !is.character(exclude_interventions_chr)) {
     stop("`exclude_interventions_chr` must be a character vector or NULL.", call. = FALSE)
@@ -448,7 +677,9 @@ make_cohort_ce_results_ls <- function(
       is.na(include_reviewer_ce_1L_lgl)) {
     stop("`include_reviewer_ce_1L_lgl` must be TRUE or FALSE.", call. = FALSE)
   }
-
+  if (!is.logical(allow_ce_only_lgl) || length(allow_ce_only_lgl) != 1L || is.na(allow_ce_only_lgl)) {
+    stop("`allow_ce_only_lgl` must be TRUE or FALSE.", call. = FALSE)
+  }
   if (!is.null(reviewer_ce_cols_chr) && !is.character(reviewer_ce_cols_chr)) {
     stop("`reviewer_ce_cols_chr` must be a character vector or NULL.", call. = FALSE)
   }
@@ -466,14 +697,24 @@ make_cohort_ce_results_ls <- function(
       batch_id_1L_chr           = "37_aus_baseline",
       input_dir_1L_chr          = paths_ls[["input_dir_1L"]],
       output_dir_1L_chr         = paths_ls[["aus_out_dir_1L"]],
-      file_names_chr            = c(summary = "DE QA_AUS Studies_Matt_171126 (1).xlsx", extended = "DE_extended_TEMP_realigned.rds"),
-      sheet_names_chr           = c(summary = "DE_AUS", extended = NA_character_),
+      file_names_chr            = c(
+        summary  = aus_summary_file_1L_chr,
+        extended = aus_extended_file_1L_chr
+      ),
+      sheet_names_chr           = c(
+        summary  = aus_summary_sheet_1L_chr,
+        extended = aus_extended_sheet_1L_chr
+      ),
       macro_cache_path_1L_chr   = paths_ls[["macro_cache_1L"]],
       qa_overrides_tb           = ingested_ls[["qa_overrides_37_tb"]],
-      exclude_interventions_chr = eff_exclude_int_chr
+      exclude_interventions_chr = eff_exclude_int_chr,
+      allow_ce_only_lgl = allow_ce_only_lgl
     )
     if (!is.null(exclude_qa_pattern_1L_chr)) {
       vc_args_ls[["exclude_qa_pattern_1L_chr"]] <- exclude_qa_pattern_1L_chr
+    }
+    if (!is.null(exclude_conv_statuses_chr)) {
+      vc_args_ls[["exclude_conv_statuses_chr"]] <- exclude_conv_statuses_chr
     }
     cfg_ls <- do.call(make_vc_pipeline_config_ls, vc_args_ls)
 
@@ -519,9 +760,10 @@ make_cohort_ce_results_ls <- function(
       macro_cache_path_1L_chr   = paths_ls[["macro_cache_1L"]],
       qa_overrides_tb           = NULL,
       exclude_interventions_chr = eff_exclude_int_chr,
-      exclude_qa_pattern_1L_chr = if (is.null(exclude_qa_pattern_1L_chr)) "IMPLAUSIBLE" else exclude_qa_pattern_1L_chr
+      exclude_qa_pattern_1L_chr = if (is.null(exclude_qa_pattern_1L_chr)) "IMPLAUSIBLE" else exclude_qa_pattern_1L_chr,
+      exclude_conv_statuses_chr = if (is.null(exclude_conv_statuses_chr)) c("Implausible_Conversion", "Minor_Source_Diff") else exclude_conv_statuses_chr,
+      allow_ce_only_lgl         = allow_ce_only_lgl
     )
-    cfg_ls[["allow_ce_only_lgl"]] <- TRUE
     raw_ls <- update_intl_raw_ls(ingested_ls[["intl_summary_tb"]], ingested_ls[["intl_extended_tb"]])
 
     intl_sum_meta_chr <- c(
@@ -583,7 +825,75 @@ make_cohort_ce_results_ls <- function(
         )
       )
   }
+  if (isTRUE(exclude_neuromod_1L_lgl)) {
+    neuromod_pat_1L_chr <- paste0(
+      "(neuromodulation|\\bect\\b|electroconvulsive|\\brtms\\b|\\bitbs\\b|",
+      "\\bdtms\\b|\\btdcs\\b|transcranial|deep brain|\\bdbs\\b|",
+      "neurofeedback|vagus nerve|cranial electrostimulation|alpha-stim)"
+    )
+    spt_chr <- if ("Class_SPT_Code" %in% names(joined_tb)) {
+      stringr::str_squish(dplyr::coalesce(as.character(joined_tb[["Class_SPT_Code"]]), ""))
+    } else {
+      rep("", nrow(joined_tb))
+    }
+    int_chr <- stringr::str_squish(dplyr::coalesce(as.character(joined_tb[["Final_Intervention"]]), ""))
 
+    is_neuromod_lgl <- stringr::str_detect(int_chr, stringr::regex(neuromod_pat_1L_chr, ignore_case = TRUE)) |
+      stringr::str_detect(spt_chr, stringr::regex(neuromod_pat_1L_chr, ignore_case = TRUE))
+
+    if (cohort_1L_chr == "International" &&
+        ".summary_row_id" %in% names(joined_tb) &&
+        !is.null(ingested_ls[["intl_summary_tb"]]) &&
+        "Intervention description code" %in% names(ingested_ls[["intl_summary_tb"]])) {
+      intl_neuromod_ids <- ingested_ls[["intl_summary_tb"]] %>%
+        dplyr::mutate(
+          .summary_row_id = dplyr::row_number(),
+          .id_code        = transform_to_normalized_inter_desc_code(.data[["Intervention description code"]])
+        ) %>%
+        dplyr::filter(dplyr::coalesce(.data[[".id_code"]], "") == "Neuromodulation") %>%
+        dplyr::pull(".summary_row_id")
+      is_neuromod_lgl <- is_neuromod_lgl | (joined_tb[[".summary_row_id"]] %in% intl_neuromod_ids)
+    }
+
+    joined_tb <- joined_tb[!is_neuromod_lgl, , drop = FALSE]
+  }
+
+  if (isTRUE(exclude_med_proc_1L_lgl)) {
+    med_pat_1L_chr <- "(^pharmacotherapy$|\\bsertraline\\b|\\besketamine\\b|\\bketamine\\b)"
+    joined_tb <- transform_to_harmonize_pf_taxonomy(joined_tb)
+
+    spt_chr <- if ("Class_SPT_Code" %in% names(joined_tb)) {
+      stringr::str_squish(dplyr::coalesce(as.character(joined_tb[["Class_SPT_Code"]]), ""))
+    } else {
+      rep("", nrow(joined_tb))
+    }
+    int_chr <- stringr::str_squish(dplyr::coalesce(as.character(joined_tb[["Final_Intervention"]]), ""))
+    pf_chr  <- if ("Class_PF_Category" %in% names(joined_tb)) {
+      stringr::str_squish(dplyr::coalesce(as.character(joined_tb[["Class_PF_Category"]]), ""))
+    } else {
+      rep("", nrow(joined_tb))
+    }
+
+    is_sole_med_lgl <- tolower(pf_chr) == "medications and procedures (out of scope)"
+    is_med_arm_lgl  <- stringr::str_detect(int_chr, stringr::regex(med_pat_1L_chr, ignore_case = TRUE)) |
+      stringr::str_detect(spt_chr, stringr::regex(med_pat_1L_chr, ignore_case = TRUE))
+
+    joined_tb <- joined_tb[!(is_sole_med_lgl | is_med_arm_lgl), , drop = FALSE]
+
+    if ("Class_PF_Category" %in% names(joined_tb)) {
+      joined_tb[["Class_PF_Category"]] <- vapply(
+        joined_tb[["Class_PF_Category"]],
+        function(s) {
+          if (is.na(s) || !nzchar(stringr::str_squish(s))) return(NA_character_)
+          parts <- stringr::str_squish(strsplit(s, "|", fixed = TRUE)[[1L]])
+          keep  <- parts[nzchar(parts) & tolower(parts) != "medications and procedures (out of scope)"]
+          if (length(keep) == 0L) NA_character_ else paste(keep, collapse = " | ")
+        },
+        character(1L),
+        USE.NAMES = FALSE
+      )
+    }
+  }
   clean_tb <- joined_tb %>%
     update_to_clean_filtered_catalogue_tb(
       pipe_res_ls              = pipe_ls,
@@ -610,17 +920,85 @@ make_cohort_ce_results_ls <- function(
       !("CE_Code_Reviewer" %in% eff_reviewer_cols_chr)
 
     if (length(raw_rev_present_chr) > 0L || has_direct_rev_lgl) {
-      grp_cols_chr <- intersect(c("Paper_id", ".summary_row_id"), names(classified_tb))
+      grp_cols_chr <- intersect(
+        c("Paper_id", ".summary_row_id", "Perspective"),
+        names(classified_tb)
+      )
+      has_item_nbr_col <- "CE_Item_Nbr" %in% names(classified_tb)
+      has_src_ord_col  <- ".src_row_ord" %in% names(classified_tb)
+
+      # Strictly parse "1", "12", "(1)", "(12)" -> integer; everything else -> NA_integer_
+      parse_ce_item_int <- function(x) {
+        txt <- stringr::str_squish(as.character(x))
+        ok  <- !is.na(txt) & grepl("^(?:[1-9]\\d*|\\([1-9]\\d*\\))$", txt, perl = TRUE)
+        out <- rep(NA_integer_, length(txt))
+        if (any(ok)) {
+          out[ok] <- suppressWarnings(as.integer(gsub("[()]", "", txt[ok])))
+        }
+        out
+      }
+      # Keep parsed CE_Item_Nbr in .src_row_ord order until the first backward step
+      # (e.g., 5772: 1,2,3,4,5,1,2 -> 1,2,3,4,5,NA,NA so .fallback_idx takes over).
+      # Non-decreasing Pattern B sequences (e.g., 5727: 1,1,2,2,3,3) are kept intact.
+      mask_restarted_items <- function(item_int, src_ord) {
+        n <- length(item_int)
+        if (n == 0L) return(integer(0))
+        o <- order(src_ord, na.last = TRUE)
+        v <- item_int[o]
+        prev_max  <- -Inf
+        restarted <- FALSE
+        for (i in seq_len(n)) {
+          vi <- v[i]
+          if (is.na(vi)) next
+          if (restarted || vi < prev_max) {
+            restarted <- TRUE
+            v[i] <- NA_integer_
+          } else {
+            prev_max <- vi
+          }
+        }
+        out <- integer(n)
+        out[o] <- v
+        out
+      }
+
       if (length(grp_cols_chr) > 0L) {
         classified_tb <- classified_tb %>%
           dplyr::group_by(dplyr::across(dplyr::all_of(grp_cols_chr))) %>%
-          dplyr::mutate(.arm_item_idx = dplyr::row_number()) %>%
-          dplyr::ungroup()
+          dplyr::mutate(
+            .fallback_idx = if (has_src_ord_col) {
+              dplyr::coalesce(
+                as.integer(rank(.data[[".src_row_ord"]], ties.method = "first", na.last = "keep")),
+                dplyr::row_number()
+              )
+            } else {
+              dplyr::row_number()
+            },
+            .arm_item_idx = if (has_item_nbr_col) {
+              .parsed_item <- parse_ce_item_int(.data[["CE_Item_Nbr"]])
+              if (has_src_ord_col) {
+                .parsed_item <- mask_restarted_items(.parsed_item, .data[[".src_row_ord"]])
+              }
+              dplyr::coalesce(.parsed_item, .data[[".fallback_idx"]])
+            } else {
+              .data[[".fallback_idx"]]
+            }
+          ) %>%
+          dplyr::ungroup() %>%
+          dplyr::select(-".fallback_idx")
       } else {
         classified_tb <- classified_tb %>%
-          dplyr::mutate(.arm_item_idx = dplyr::row_number())
+          dplyr::mutate(
+            .arm_item_idx = if (has_item_nbr_col) {
+              dplyr::coalesce(
+                parse_ce_item_int(.data[["CE_Item_Nbr"]]),
+                dplyr::row_number()
+              )
+            } else {
+              dplyr::row_number()
+            }
+          )
       }
-
       parsed_rev_ls <- lapply(raw_rev_present_chr, function(col_nm) {
         transform_reviewer_ce(classified_tb[[col_nm]], classified_tb[[".arm_item_idx"]])
       })
@@ -647,7 +1025,19 @@ make_cohort_ce_results_ls <- function(
         )
     }
   }
-
+  ee_dropped_tb <- NULL
+  if (!is.null(ee_exclusive_chr) && length(ee_exclusive_chr) > 0L) {
+    ee_filter_ls <- make_ee_type_filter_ls(
+      tb                      = classified_tb,
+      ee_exclusive_chr        = ee_exclusive_chr,
+      ee_priority_chr         = ee_priority_chr,
+      treat_nb_as_cba_1L_lgl  = treat_nb_as_cba_1L_lgl,
+      inherit_dom_cua_1L_chr  = inherit_dom_cua_1L_chr,
+      dedup_within_cba_1L_lgl = dedup_within_cba_1L_lgl
+    )
+    classified_tb <- ee_filter_ls[["kept_tb"]]
+    ee_dropped_tb <- ee_filter_ls[["dropped_tb"]]
+  }
   summary_tb <- make_ce_summary_tb(classified_tb)
   html_1L    <- if (export_html_1L_lgl) {
     write_vc_pipeline_outputs(classified_tb = classified_tb, summary_tb = summary_tb, config_ls = cfg_ls)
@@ -668,7 +1058,8 @@ make_cohort_ce_results_ls <- function(
     classified_tb = classified_tb,
     summary_tb    = summary_tb,
     html_path_1L  = html_1L,
-    qa_audit_ls   = qa_audit_ls
+    qa_audit_ls   = qa_audit_ls,
+    ee_dropped_tb = ee_dropped_tb
   )
 }
 
@@ -734,6 +1125,404 @@ make_cohort_comparison_base_tb <- function(
     dplyr::mutate(
       dplyr::across(dplyr::all_of(unique(count_cols_chr)), ~ tidyr::replace_na(.x, 0L))
     )
+}
+
+#' Run objective data & extraction QA checks for Report 2
+#'
+#' Ignores CE_Needs_Escalation_lgl == TRUE as a contradiction.
+#'
+#' @param cohort_ce_ls Output from make_cohort_ce_results_ls().
+#' @param cohort_1L_chr "Australia" or "International".
+#' @param aus_class_tb Optional ingested_ls$aus_classifications_tb (Australia only).
+#' @return Tidy one-row-per-issue tibble.
+#' @export
+make_data_qa_flags_tb <- function(cohort_ce_ls,
+                                  cohort_1L_chr,
+                                  aus_class_tb = NULL) {
+  tb <- cohort_ce_ls$classified_tb
+  flags_ls <- list()
+
+  add_flag <- function(df, rule_1L_chr, severity_1L_chr, evidence_chr, action_1L_chr,
+                       source_1L_chr = "classified_tb") {
+    if (is.null(df) || nrow(df) == 0L) return(invisible(NULL))
+    pid <- if ("Paper_id" %in% names(df)) as.character(df$Paper_id) else rep(NA_character_, nrow(df))
+    ay  <- if ("Author_Year" %in% names(df)) as.character(df$Author_Year) else rep(NA_character_, nrow(df))
+    flags_ls[[length(flags_ls) + 1L]] <<- tibble::tibble(
+      Cohort          = cohort_1L_chr,
+      Source          = source_1L_chr,
+      Paper_id        = pid,
+      Author_Year     = ay,
+      Rule_Name       = rule_1L_chr,
+      Severity        = severity_1L_chr,
+      Evidence_Text   = as.character(evidence_chr),
+      Suggested_Check = action_1L_chr
+    )
+  }
+
+  has_cols <- function(cols) all(cols %in% names(tb))
+
+  # 1. Concatenated intervention arms ("|") & comparator mismatch cues
+  if (has_cols(c("Final_Intervention", "Final_Result_Text"))) {
+    hit_pipe <- grepl("\\|", dplyr::coalesce(tb$Final_Intervention, ""))
+    if (any(hit_pipe)) {
+      d <- tb[hit_pipe, , drop = FALSE]
+      add_flag(
+        d, "Concatenated_Arm_Text", "Defect",
+        substr(d$Final_Intervention, 1, 140),
+        "Split merged arm text into separate comparison rows so exclusion filters do not drop valid arms."
+      )
+    }
+
+    hit_comp <- grepl("compared to", dplyr::coalesce(tb$Final_Result_Text, ""), ignore.case = TRUE) &
+      grepl("no treatment|not reported", dplyr::coalesce(tb$Final_Comparator, ""), ignore.case = TRUE)
+    if (any(hit_comp)) {
+      d <- tb[hit_comp, , drop = FALSE]
+      add_flag(
+        d, "Comparator_Text_Mismatch", "Defect",
+        paste0("Comparator: [", d$Final_Comparator, "] | Text: ", substr(d$Final_Result_Text, 1, 100)),
+        "Confirm active comparator inside Final_Result_Text matches Final_Comparator column."
+      )
+    }
+  }
+
+  # 2. "Not reported" text carrying a directional verdict
+  if (has_cols(c("Final_Result_Text", "CE_Classification"))) {
+    hit_nr <- grepl("^\\s*not reported\\s*$", dplyr::coalesce(tb$Final_Result_Text, ""), ignore.case = TRUE) &
+      tb$CE_Classification %in% c("CE", "Not CE", "Marginally CE")
+    if (any(hit_nr)) {
+      d <- tb[hit_nr, , drop = FALSE]
+      add_flag(
+        d, "Not_Reported_With_Verdict", "Defect",
+        paste0("Text: [", d$Final_Result_Text, "] | Verdict: [", d$CE_Classification, "]"),
+        "Verify whether arm inherited a sibling row's CE code during multi-arm expansion."
+      )
+    }
+  }
+
+  # 3. Suspicious "Dominant" text not classified CE (excluding escalated rows)
+  if (has_cols(c("Final_Result_Text", "CE_Classification"))) {
+    esc_lgl <- if ("CE_Needs_Escalation_lgl" %in% names(tb)) {
+      dplyr::coalesce(tb$CE_Needs_Escalation_lgl, FALSE)
+    } else {
+      rep(FALSE, nrow(tb))
+    }
+    hit_dom <- grepl("\\bdominant\\b", dplyr::coalesce(tb$Final_Result_Text, ""), ignore.case = TRUE) &
+      !grepl("\\bdominated\\b", dplyr::coalesce(tb$Final_Result_Text, ""), ignore.case = TRUE) &
+      !esc_lgl &
+      !is.na(tb$CE_Classification) &
+      tb$CE_Classification != "CE"
+    if (any(hit_dom)) {
+      d <- tb[hit_dom, , drop = FALSE]
+      add_flag(
+        d, "Dominant_Text_Non_CE_Active", "Defect",
+        paste0("Verdict: [", d$CE_Classification, "] | Text: ", substr(d$Final_Result_Text, 1, 110)),
+        "Check multi-arm CE_Code_Raw alignment (text says Dominant, active verdict is not CE)."
+      )
+    }
+  }
+
+  # 4. Unit-scale parse traps (e.g., "0.1" parsed from "$ per 0.1-point improvement")
+  if (has_cols(c("Cost_Effectiveness_Value", "Final_Result_Text"))) {
+    val <- suppressWarnings(as.numeric(tb$Cost_Effectiveness_Value))
+    txt <- dplyr::coalesce(tb$Final_Result_Text, "")
+    hit_parse <- !is.na(val) & abs(val) > 0 & abs(val) < 10 &
+      grepl("per\\s*0?\\.?\\d+[- ]?point|cost[- ]?saving|dominated", txt, ignore.case = TRUE)
+    if (any(hit_parse)) {
+      d <- tb[hit_parse, , drop = FALSE]
+      add_flag(
+        d, "Suspicious_Small_Numeric_Parse", "Defect",
+        paste0("Parsed value: ", d$Cost_Effectiveness_Value, " | Text: ", substr(d$Final_Result_Text, 1, 100)),
+        "Inspect regex extraction; small number likely parsed from denominator wording."
+      )
+    }
+  }
+
+  # 5. Multiple WTP thresholds quoted within the same paper (e.g., $50k and $64k)
+  if (has_cols(c("Paper_id", "Final_Result_Text"))) {
+    wtp_tb <- tb |>
+      dplyr::mutate(
+        .wtp_hits = stringr::str_extract_all(
+          dplyr::coalesce(.data$Final_Result_Text, ""),
+          stringr::regex("at\\s*(?:A|US|GB|NZ|C)?\\$?\\s*\\d{2,3},000", ignore_case = TRUE)
+        )
+      ) |>
+      dplyr::group_by(.data$Paper_id) |>
+      dplyr::summarise(
+        Author_Year = dplyr::first(dplyr::coalesce(.data$Author_Year, NA_character_)),
+        wtps = paste(sort(unique(gsub("\\s+", "", tolower(unlist(.data$.wtp_hits))))), collapse = "; "),
+        n_wtp = length(unique(gsub("\\s+", "", tolower(unlist(.data$.wtp_hits))))),
+        .groups = "drop"
+      ) |>
+      dplyr::filter(.data$n_wtp > 1L)
+    if (nrow(wtp_tb) > 0L) {
+      add_flag(
+        wtp_tb, "Mixed_WTP_Thresholds_In_Paper", "Investigate",
+        paste0("Thresholds in text: ", wtp_tb$wtps),
+        "Verify source paper evaluates different WTP thresholds across arms or if one is a typo."
+      )
+    }
+  }
+
+  # 6. Cross-row point-estimate == CI-bound coincidence (catches shifted Excel cells, e.g., Paper 549)
+  if (has_cols(c("Paper_id", "Cost_Effectiveness_Value", "CE_CI_Lower", "CE_CI_Upper"))) {
+    num_tb <- tb |>
+      dplyr::mutate(.rid = dplyr::row_number()) |>
+      dplyr::filter(!is.na(.data$Cost_Effectiveness_Value), abs(.data$Cost_Effectiveness_Value) >= 1000)
+    ci_hits <- list()
+    if (nrow(num_tb) > 0L) {
+      for (pid_1L in unique(num_tb$Paper_id)) {
+        sub_df <- num_tb[num_tb$Paper_id == pid_1L, , drop = FALSE]
+        if (nrow(sub_df) < 2L) next
+        for (i in seq_len(nrow(sub_df))) {
+          v_i <- signif(sub_df$Cost_Effectiveness_Value[i], 4)
+          others <- sub_df[-i, , drop = FALSE]
+          lo_hit <- which(!is.na(others$CE_CI_Lower) & signif(others$CE_CI_Lower, 4) == v_i)
+          hi_hit <- which(!is.na(others$CE_CI_Upper) & signif(others$CE_CI_Upper, 4) == v_i)
+          if (length(lo_hit) > 0L || length(hi_hit) > 0L) {
+            ci_hits[[length(ci_hits) + 1L]] <- tibble::tibble(
+              Paper_id    = pid_1L,
+              Author_Year = dplyr::coalesce(sub_df$Author_Year[i], NA_character_),
+              Evidence    = paste0(
+                "Point ", sub_df$Cost_Effectiveness_Value[i],
+                " (", substr(dplyr::coalesce(sub_df$Final_Intervention[i], ""), 1, 24), ")",
+                " matches another row's CI bound in same paper."
+              )
+            )
+          }
+        }
+      }
+    }
+    if (length(ci_hits) > 0L) {
+      ch <- dplyr::bind_rows(ci_hits)
+      add_flag(
+        ch, "Point_Matches_Other_Row_CI_Bound", "Investigate",
+        ch$Evidence,
+        "Verify source table to rule out misaligned or copy-pasted CI bounds across interventions."
+      )
+    }
+  }
+
+  # 7. Very low CE probability (<= 10%) paired with low ICER (< 50,000) - e.g., Paper 436
+  if (has_cols(c("Cost_Effectiveness_Value", "CE_Probability", "Final_Result_Text"))) {
+    hit_prob <- !is.na(tb$Cost_Effectiveness_Value) &
+      tb$Cost_Effectiveness_Value > 0 & tb$Cost_Effectiveness_Value < 50000 &
+      !is.na(tb$CE_Probability) & tb$CE_Probability <= 0.10
+    if (any(hit_prob)) {
+      d <- tb[hit_prob, , drop = FALSE]
+      add_flag(
+        d, "Low_Prob_With_Low_ICER", "Investigate",
+        paste0("ICER: ", d$Cost_Effectiveness_Value, " | Prob: ", d$CE_Probability,
+               " | ", substr(d$Final_Result_Text, 1, 80)),
+        "Confirm in source PDF whether probability reflects a wide/dominated tail or a transcription typo."
+      )
+    }
+  }
+
+  # 8. Multi-arm expansion exceeding numbered CE_Code_Raw entries (INTL)
+  if (has_cols(c("Paper_id", ".summary_row_id", "CE_Code_Raw"))) {
+    grp_cols <- intersect(c("Paper_id", ".summary_row_id", "Perspective"), names(tb))
+    exp_tb <- tb |>
+      dplyr::group_by(dplyr::across(dplyr::all_of(grp_cols))) |>
+      dplyr::summarise(
+        Author_Year = dplyr::first(dplyr::coalesce(.data$Author_Year, NA_character_)),
+        n_rows = dplyr::n(),
+        raw_str = dplyr::first(dplyr::coalesce(.data$CE_Code_Raw, "")),
+        .groups = "drop"
+      ) |>
+      dplyr::mutate(
+        max_code = vapply(.data$raw_str, function(s) {
+          m <- stringr::str_extract_all(s, "\\((\\d+)\\)")[[1]]
+          if (length(m) == 0L) NA_integer_ else max(as.integer(gsub("[^0-9]", "", m)))
+        }, integer(1))
+      ) |>
+      dplyr::filter(!is.na(.data$max_code), .data$n_rows > .data$max_code)
+    if (nrow(exp_tb) > 0L) {
+      add_flag(
+        exp_tb, "Expansion_Exceeds_CE_Codes", "Defect",
+        paste0("Rows: ", exp_tb$n_rows, " vs max code (", exp_tb$max_code, ") | ",
+               gsub("[\\r\\n]+", " / ", exp_tb$raw_str, perl = TRUE)),
+        "Verify arm alignment so extra expanded rows do not inherit the wrong CE code."
+      )
+    }
+  }
+
+  # 9. Australia summary sheet checks (drag-fill years, stale out-of-scope tags, missing N_int)
+  if (!is.null(aus_class_tb) && is.data.frame(aus_class_tb)) {
+    pid_col <- intersect(c("paper_id", "Paper_id"), names(aus_class_tb))[1]
+    ay_col  <- intersect(c("Lead author, Year", "Author_Year"), names(aus_class_tb))[1]
+    pf_col  <- intersect(c("PF category"), names(aus_class_tb))[1]
+    ni_col  <- grep("^No\\. of interventions", names(aus_class_tb), value = TRUE)[1]
+
+    if (!is.na(pid_col) && !is.na(ay_col)) {
+      yr_tb <- aus_class_tb |>
+        dplyr::transmute(
+          Paper_id    = as.character(.data[[pid_col]]),
+          Author_Year = as.character(.data[[ay_col]])
+        ) |>
+        dplyr::group_by(.data$Paper_id) |>
+        dplyr::summarise(
+          n_yr = dplyr::n_distinct(.data$Author_Year),
+          yrs  = paste(unique(.data$Author_Year), collapse = "; "),
+          .groups = "drop"
+        ) |>
+        dplyr::filter(.data$n_yr > 1L)
+      if (nrow(yr_tb) > 0L) {
+        add_flag(
+          yr_tb, "Author_Year_DragFill_Bug", "Defect",
+          paste0("Multiple years for same paper_id: ", yr_tb$yrs),
+          "Restore uniform publication year per paper_id (Excel drag-fill increment detected).",
+          source_1L_chr = "aus_classifications_tb"
+        )
+      }
+    }
+
+    if (!is.na(pf_col)) {
+      oos <- grepl("out of scope", dplyr::coalesce(aus_class_tb[[pf_col]], ""), ignore.case = TRUE)
+      if (any(oos)) {
+        d <- tibble::tibble(
+          Paper_id    = as.character(aus_class_tb[[pid_col]][oos]),
+          Author_Year = if (!is.na(ay_col)) as.character(aus_class_tb[[ay_col]][oos]) else NA_character_,
+          pf          = aus_class_tb[[pf_col]][oos]
+        )
+        add_flag(
+          d, "Stale_Out_Of_Scope_Label", "Policy_Sensitive",
+          paste0("PF category: [", d$pf, "]"),
+          "Update label if intervention (e.g., neuromodulation / rTMS) is confirmed in-scope.",
+          source_1L_chr = "aus_classifications_tb"
+        )
+      }
+    }
+
+    if (!is.na(ni_col)) {
+      na_n <- is.na(aus_class_tb[[ni_col]])
+      if (any(na_n)) {
+        d <- tibble::tibble(
+          Paper_id    = as.character(aus_class_tb[[pid_col]][na_n]),
+          Author_Year = if (!is.na(ay_col)) as.character(aus_class_tb[[ay_col]][na_n]) else NA_character_
+        )
+        add_flag(
+          d, "Missing_Intervention_Count", "Defect",
+          "No. of interventions column is NA",
+          "Populate intervention count excluding comparators.",
+          source_1L_chr = "aus_classifications_tb"
+        )
+      }
+    }
+  }
+
+  # 10. Active-vs-text sanity on NA/non-ICER rows (informational only, never contradiction)
+  if ("CE_Classification" %in% names(tb)) {
+    na_rows <- tb[is.na(tb$CE_Classification), , drop = FALSE]
+    if (nrow(na_rows) > 0L) {
+      add_flag(
+        na_rows, "Non_ICER_Or_Unclassified_Row", "Info",
+        paste0("Outcome: [", dplyr::coalesce(na_rows$Outcome_Measure, "NA"), "] | Text: ",
+               substr(dplyr::coalesce(na_rows$Final_Result_Text, ""), 1, 90)),
+        "Expected for ROI / non-inferiority rows; verify manual classification in write-up."
+      )
+    }
+  }
+
+  # 11. Numeric values in Cost_Effectiveness_Value with missing Outcome_Measure (INMB/NMB/CCA/cost saving)
+  if (has_cols(c("Paper_id", "Outcome_Measure", "Cost_Effectiveness_Value", "Final_Result_Text"))) {
+    val_num <- suppressWarnings(as.numeric(tb$Cost_Effectiveness_Value))
+    out_missing <- is.na(tb$Outcome_Measure) | trimws(as.character(tb$Outcome_Measure)) == ""
+    txt_chr <- dplyr::coalesce(as.character(tb$Final_Result_Text), "")
+
+    seed_hit <- out_missing & !is.na(val_num) & (
+      abs(val_num) >= 1e6 |
+        val_num < 0 |
+        grepl("\\b(i?nmb|net monetary|cost[- ]saving|roi)\\b", txt_chr, ignore.case = TRUE)
+    )
+
+    # Expand to non-NA-classified sibling rows sharing Paper_id + Perspective + Final_Comparator
+    # (catches 504 Passive: $141 alongside 504 Active: -$206 without duplicating 636/660 ROI rows)
+    sib_cols <- intersect(c("Paper_id", "Perspective", "Final_Comparator"), names(tb))
+    row_key <- do.call(paste, c(lapply(sib_cols, function(k) dplyr::coalesce(as.character(tb[[k]]), "")), sep = "||"))
+    seed_keys <- unique(row_key[seed_hit])
+    cls_ok <- if ("CE_Classification" %in% names(tb)) !is.na(tb$CE_Classification) else rep(TRUE, nrow(tb))
+    hit_non_icer <- seed_hit | (out_missing & !is.na(val_num) & cls_ok & row_key %in% seed_keys)
+
+    if (any(hit_non_icer)) {
+      d <- tb[hit_non_icer, , drop = FALSE]
+      add_flag(
+        d, "Non_ICER_Value_In_CE_Column", "Info",
+        paste0("Value: ", d$Cost_Effectiveness_Value, " | Text: ",
+               substr(dplyr::coalesce(as.character(d$Final_Result_Text), ""), 1, 80)),
+        "Verify statistic type (INMB / NMB / cost-consequence / cost saving) so it is not read or swept as an ICER."
+      )
+    }
+  }
+
+  # 12. Unresolved "?" codes in aus_classifications_tb (flags 549 rows 17, 20 [excluded prev], and 21)
+  if (!is.null(aus_class_tb) && is.data.frame(aus_class_tb) && "Cost-effective" %in% names(aus_class_tb)) {
+    pid_col <- intersect(c("paper_id", "Paper_id"), names(aus_class_tb))[1]
+    ay_col  <- intersect(c("Lead author, Year", "Author_Year"), names(aus_class_tb))[1]
+    int_col <- intersect(c("Intervention description"), names(aus_class_tb))[1]
+    q_hit <- trimws(dplyr::coalesce(as.character(aus_class_tb[["Cost-effective"]]), "")) == "?"
+    if (any(q_hit)) {
+      d <- tibble::tibble(
+        Paper_id    = if (!is.na(pid_col)) as.character(aus_class_tb[[pid_col]][q_hit]) else NA_character_,
+        Author_Year = if (!is.na(ay_col)) as.character(aus_class_tb[[ay_col]][q_hit]) else NA_character_,
+        desc        = if (!is.na(int_col)) substr(dplyr::coalesce(as.character(aus_class_tb[[int_col]][q_hit]), ""), 1, 60) else ""
+      )
+      add_flag(
+        d, "Unresolved_Reviewer_Code", "Investigate",
+        paste0("Cost-effective = '?' | ", d$desc),
+        "Resolve '?' or confirm intervention is excluded (e.g., prevention per study protocol).",
+        source_1L_chr = "aus_classifications_tb"
+      )
+    }
+  }
+
+  if (length(flags_ls) == 0L) {
+    return(tibble::tibble(
+      Issue_ID = character(), Cohort = character(), Source = character(),
+      Paper_id = character(), Author_Year = character(), Rule_Name = character(),
+      Severity = character(), Evidence_Text = character(), Suggested_Check = character()
+    ))
+  }
+  # 13. Unnumbered study-level CE_Code_Raw bleeding onto Dominated / high-ICER rows (5426, 6022, 6357)
+  if (has_cols(c("Paper_id", "CE_Code_Raw", "CE_Code_Reviewer", "Cost_Effectiveness_Status"))) {
+    raw_clean <- trimws(dplyr::coalesce(as.character(tb$CE_Code_Raw), ""))
+    unnumbered <- grepl("^(ce|not\\s*ce|marginally\\s*ce|uncertain)$", raw_clean, ignore.case = TRUE)
+    val_num <- suppressWarnings(as.numeric(tb$Cost_Effectiveness_Value))
+    txt_chr <- dplyr::coalesce(as.character(tb$Final_Result_Text), "")
+    is_wta <- grepl("per\\s*(qaly|daly)\\s*(lost|loss)\\b", txt_chr, ignore.case = TRUE)
+    bleed_hit <- unnumbered &
+      tb$CE_Code_Reviewer == "CE" &
+      (tb$Cost_Effectiveness_Status == "Dominated" |
+         (!is.na(val_num) & val_num > 150000 & !is_wta))
+    if (any(bleed_hit)) {
+      d <- tb[bleed_hit, , drop = FALSE]
+      add_flag(
+        d, "Study_Level_Code_Bleed", "Defect",
+        paste0("Raw=[", d$CE_Code_Raw, "] Rev=[", d$CE_Code_Reviewer,
+               "] Status=[", d$Cost_Effectiveness_Status, "] Val=[",
+               d$Cost_Effectiveness_Value, "] | ", substr(d$Final_Result_Text, 1, 70)),
+        "Replace single study-level CE code with per-comparison (1), (2), ... codes in ALL_DE_QA_Intl.xlsx."
+      )
+    }
+  }
+
+  # 14. Outcome_Measure dropped even though Final_Result_Text names QALY or DALY (catches 5477)
+  if (has_cols(c("Outcome_Measure", "Final_Result_Text"))) {
+    out_na <- is.na(tb$Outcome_Measure) | trimws(as.character(tb$Outcome_Measure)) == ""
+    names_util <- grepl("per\\s*(qaly|daly)\\b", dplyr::coalesce(tb$Final_Result_Text, ""), ignore.case = TRUE)
+    hit_out <- out_na & names_util
+    if (any(hit_out)) {
+      d <- tb[hit_out, , drop = FALSE]
+      add_flag(
+        d, "Outcome_NA_With_Explicit_Unit", "Defect",
+        paste0("Outcome=[NA] | ", substr(d$Final_Result_Text, 1, 100)),
+        "Fix Outcome_Measure extraction regex so QALY/DALY denominator is preserved before classification."
+      )
+    }
+  }
+  dplyr::bind_rows(flags_ls) |>
+    dplyr::mutate(Issue_ID = paste0(substr(cohort_1L_chr, 1, 3), "_", sprintf("%03d", dplyr::row_number()))) |>
+    dplyr::select("Issue_ID", "Cohort", "Source", "Paper_id", "Author_Year",
+                  "Rule_Name", "Severity", "Evidence_Text", "Suggested_Check")
 }
 
 #' Build Evidence Advisory Group Menu Bundle
@@ -838,6 +1627,21 @@ make_eag_pipeline_paths_ls <- function(path_to_input_1L_chr,
     rds_02_cohorts_1L     = file.path(rds_dir_1L, "02_cohort_ce_ls.rds"),
     rds_03_pooled_1L      = file.path(rds_dir_1L, "03_pooled_ce_analysis_ls.rds"),
     rds_04_menu_1L        = file.path(rds_dir_1L, "04_eag_menu_bundle_ls.rds")
+  )
+}
+
+
+#' Split a classified cohort tibble using per-comparison EE-type exclusivity
+#' @param tb Classified cohort tibble.
+#' @param ... Arguments forwarded to `add_ee_type_cols()`.
+#' @return Named list with `kept_tb`, `dropped_tb`, and `tagged_tb`.
+#' @export
+make_ee_type_filter_ls <- function(tb, ...) {
+  tagged_tb <- add_ee_type_cols(tb, ...)
+  list(
+    kept_tb    = dplyr::filter(tagged_tb, .data$.keep_ee_lgl)  |> dplyr::select(-".keep_ee_lgl"),
+    dropped_tb = dplyr::filter(tagged_tb, !.data$.keep_ee_lgl) |> dplyr::select(-".keep_ee_lgl"),
+    tagged_tb  = tagged_tb
   )
 }
 
@@ -1324,7 +2128,7 @@ make_extraction_results_ls <- function(
 make_formatted_n_pct <- function(n_int, denom_int) {
   dplyr::if_else(
     denom_int == 0L,
-    "—",
+    "\u2014",
     sprintf("%d (%d%%)", n_int, as.integer(round(100 * n_int / denom_int)))
   )
 }
@@ -1426,7 +2230,7 @@ make_he_extraction_ontology_ls <- function(
   list(
     cost_priority_chr = cost_priority_chr,
 
-    currency_re_chr = "(?i)(?:AUD\\$|USD\\$|NZD\\$|CAD\\$|SGD\\$|HK\\$|A\\$|AU\\$|US\\$|NZ\\$|CA\\$|C\\$|S\\$|R\\$|\\bAUD\\b|\\bUSD\\b|\\bGBP\\b|\\bEUR\\b|\\bCAD\\b|\\bNZD\\b|\\bSGD\\b|\\bHKD\\b|\\bJPY\\b|\\bCNY\\b|\\bRMB\\b|\\bCHF\\b|\\bSEK\\b|\\bDKK\\b|\\bNOK\\b|\\bINR\\b|\\bZAR\\b|\\bBRL\\b|\\bMXN\\b|\\bKRW\\b|\\$|£|€|¥|₹|₩)",
+    currency_re_chr = "(?i)(?:AUD\\$|USD\\$|NZD\\$|CAD\\$|SGD\\$|HK\\$|A\\$|AU\\$|US\\$|NZ\\$|CA\\$|C\\$|S\\$|R\\$|\\bAUD\\b|\\bUSD\\b|\\bGBP\\b|\\bEUR\\b|\\bCAD\\b|\\bNZD\\b|\\bSGD\\b|\\bHKD\\b|\\bJPY\\b|\\bCNY\\b|\\bRMB\\b|\\bCHF\\b|\\bSEK\\b|\\bDKK\\b|\\bNOK\\b|\\bINR\\b|\\bZAR\\b|\\bBRL\\b|\\bMXN\\b|\\bKRW\\b|\\$|\u00a3|\u20ac|\u00a5|\u20b9|\u20a9)",
 
     # Require attached single-letter suffixes (62M) vs optional space for full words (18.2 million)
     multipliers_tb = tibble::tribble(
@@ -2279,6 +3083,115 @@ make_inflation_audit_ls <- function(
   )
 }
 
+#' Diff two workbook snapshots for Report 1 (Input Lineage)
+#'
+#' @param prev_path_1L_chr Path to earlier or author-side Excel snapshot.
+#' @param curr_path_1L_chr Path to current compendium Excel workbook.
+#' @param prev_sheet_1L_chr Sheet name or 1-based index for prev_path_1L_chr.
+#' @param curr_sheet_1L_chr Sheet name or 1-based index for curr_path_1L_chr.
+#' @param key_cols_chr Columns used to align records across snapshots.
+#' @return Tibble flagging Added, Dropped, Modified_Field, and Unchanged rows.
+#' @export
+make_input_lineage_diff_tb <- function(prev_path_1L_chr,
+                                       curr_path_1L_chr,
+                                       prev_sheet_1L_chr = 1L,
+                                       curr_sheet_1L_chr = prev_sheet_1L_chr,
+                                       key_cols_chr = c("Paper_id", "Final_Intervention",
+                                                        "Final_Comparator", "Perspective",
+                                                        "Outcome_Measure")) {
+  read_snap <- function(path_1L_chr, sheet_1L_chr, tag_1L_chr) {
+    if (!file.exists(path_1L_chr)) {
+      stop("Snapshot file not found: ", path_1L_chr, call. = FALSE)
+    }
+    raw_tb <- readxl::read_excel(path_1L_chr, sheet = sheet_1L_chr, col_types = "text") |>
+      dplyr::mutate(.excel_row = dplyr::row_number() + 1L)
+    pid_hit <- which(tolower(gsub("[_\\s]+", "", names(raw_tb), perl = TRUE)) == "paperid")
+    if (length(pid_hit) >= 1L && !"Paper_id" %in% names(raw_tb)) {
+      names(raw_tb)[pid_hit[1L]] <- "Paper_id"
+    }
+    message(sprintf("[%s] %s | sheet='%s' | %d rows x %d cols",
+                    tag_1L_chr, basename(path_1L_chr), as.character(sheet_1L_chr),
+                    nrow(raw_tb), ncol(raw_tb) - 1L))
+    raw_tb |> dplyr::mutate(.source_file = basename(path_1L_chr), .snapshot = tag_1L_chr)
+  }
+
+  prev_tb <- read_snap(prev_path_1L_chr, prev_sheet_1L_chr, "prev")
+  curr_tb <- read_snap(curr_path_1L_chr, curr_sheet_1L_chr, "curr")
+
+  usable_keys <- intersect(key_cols_chr, intersect(names(prev_tb), names(curr_tb)))
+  if (length(usable_keys) == 0L) {
+    stop("No shared key columns found between snapshots.", call. = FALSE)
+  }
+  compare_cols <- setdiff(
+    intersect(names(prev_tb), names(curr_tb)),
+    c(".excel_row", ".source_file", ".snapshot", ".join_key", ".dup_idx")
+  )
+  message(sprintf("Aligned on %d key(s): %s | Comparing %d shared col(s)",
+                  length(usable_keys), paste(usable_keys, collapse = ", "), length(compare_cols)))
+  if (length(usable_keys) == 1L && identical(usable_keys, "Paper_id")) {
+    warning("Diff aligned on Paper_id only; check column names before trusting row pairings.", call. = FALSE)
+  }
+
+  norm_val <- function(x) {
+    x <- as.character(x)
+    x <- gsub("[\\r\\n\\t]+", " ", x, perl = TRUE)
+    x <- trimws(gsub("\\s+", " ", x, perl = TRUE))
+    tolower(dplyr::coalesce(x, ""))
+  }
+
+  add_key <- function(df) {
+    parts <- lapply(usable_keys, function(k) norm_val(df[[k]]))
+    key_str <- do.call(paste, c(parts, sep = " || "))
+    df |>
+      dplyr::mutate(.join_key = key_str) |>
+      dplyr::group_by(.data$.join_key) |>
+      dplyr::mutate(.dup_idx = dplyr::row_number()) |>
+      dplyr::ungroup()
+  }
+
+  p_key <- add_key(prev_tb)
+  c_key <- add_key(curr_tb)
+
+  joined <- dplyr::full_join(
+    p_key, c_key,
+    by = c(".join_key", ".dup_idx"),
+    suffix = c("_prev", "_curr")
+  )
+
+  diff_vec <- vapply(seq_len(nrow(joined)), function(i) {
+    rp <- joined$.excel_row_prev[i]
+    rc <- joined$.excel_row_curr[i]
+    if (is.na(rp) || is.na(rc)) return("")
+    changed <- vapply(compare_cols, function(col) {
+      vp <- norm_val(joined[[paste0(col, "_prev")]][i])
+      vc <- norm_val(joined[[paste0(col, "_curr")]][i])
+      if (identical(vp, vc)) "" else paste0(col, ": [", vp, "] -> [", vc, "]")
+    }, character(1))
+    paste(changed[nzchar(changed)], collapse = " | ")
+  }, character(1))
+
+  pid_col_p <- if ("Paper_id_prev" %in% names(joined)) joined$Paper_id_prev else NA_character_
+  pid_col_c <- if ("Paper_id_curr" %in% names(joined)) joined$Paper_id_curr else NA_character_
+
+  tibble::tibble(
+    Paper_id       = dplyr::coalesce(pid_col_c, pid_col_p),
+    Prev_Excel_Row = joined$.excel_row_prev,
+    Curr_Excel_Row = joined$.excel_row_curr,
+    Status = dplyr::case_when(
+      is.na(joined$.excel_row_prev) ~ "Added",
+      is.na(joined$.excel_row_curr) ~ "Dropped",
+      nzchar(diff_vec)              ~ "Modified_Field",
+      TRUE                          ~ "Unchanged"
+    ),
+    Changed_Fields = diff_vec,
+    Join_Key       = joined$.join_key
+  ) |>
+    dplyr::arrange(factor(.data$Status,
+                          levels = c("Dropped", "Modified_Field", "Added", "Unchanged")),
+                   .data$Paper_id)
+}
+
+
 #' Build Standardised Intervention Menu Table
 #'
 #' Maps raw intervention and nomination fields onto the standardised EAG intervention menu schema.
@@ -2415,18 +3328,31 @@ make_intl_qa_audit_ls <- function(intl_summary_tb, pipe_intl_ls, clean_intl_tb, 
     )
   )
 
-  reviewer_agreement_tb <- classified_intl_tb %>%
-    dplyr::summarise(
-      Total_Rows            = dplyr::n(),
-      Reviewer_Populated    = sum(!is.na(.data[["CE_Code_Reviewer"]])),
-      Exact_Match           = sum(.data[["CE_Algo_Matches_Reviewer_lgl"]], na.rm = TRUE),
-      Algo_Needs_Escalation = sum(.data[["CE_Needs_Escalation_Algo_lgl"]], na.rm = TRUE)
-    )
+  reviewer_agreement_tb <- tibble::tibble(
+    Total_Rows         = nrow(classified_intl_tb),
+    Reviewer_Populated = if ("CE_Code_Reviewer" %in% names(classified_intl_tb)) {
+      sum(!is.na(classified_intl_tb[["CE_Code_Reviewer"]]))
+    } else {
+      0L
+    },
+    Exact_Match = if ("CE_Algo_Matches_Reviewer_lgl" %in% names(classified_intl_tb)) {
+      sum(classified_intl_tb[["CE_Algo_Matches_Reviewer_lgl"]], na.rm = TRUE)
+    } else {
+      NA_integer_
+    },
+    Algo_Needs_Escalation = if ("CE_Needs_Escalation_Algo_lgl" %in% names(classified_intl_tb)) {
+      sum(classified_intl_tb[["CE_Needs_Escalation_Algo_lgl"]], na.rm = TRUE)
+    } else if ("CE_Needs_Escalation_lgl" %in% names(classified_intl_tb)) {
+      sum(classified_intl_tb[["CE_Needs_Escalation_lgl"]], na.rm = TRUE)
+    } else {
+      NA_integer_
+    }
+  )
 
   non_aud_rows_tb <- classified_intl_tb %>%
     dplyr::filter(stringr::str_detect(
       dplyr::coalesce(.data[["Final_Result_Text"]], ""),
-      "[€£¥]|\\b(EUR|GBP|USD|CAD|SEK|NOK|DKK|CHF|JPY|KRW)\\b"
+      "[\u20ac\u00a3\u00a5]|\\b(EUR|GBP|USD|CAD|SEK|NOK|DKK|CHF|JPY|KRW)\\b"
     )) %>%
     dplyr::select("Paper_id", "Country", "Cost_Effectiveness_Status", "Cost_Effectiveness_Value", "Final_Result_Text")
 
@@ -3177,7 +4103,7 @@ make_new_data_diagnostics_ls <- function(pipe_res) {
     pipe_or_tie_rows   = validate_multi_arm_and_pipe_rows(mci),
     missingness_report = validate_missing_core_fields(mci),
     conversion_flags   = pipe_res$stage4_ls$conversion_audit_tb %>%
-      dplyr::filter(.data$Audit_Status != "OK" | is.na(.data$Audit_Status))
+      dplyr::filter(!(.data$Audit_Status %in% c("OK", "Aligned_With_Official")) | is.na(.data$Audit_Status))
   )
 }
 
@@ -3202,7 +4128,7 @@ make_nominations_dist_tb <- function(nom_tb,
     val <- stringr::str_replace_all(as.character(df[[col_1L]]), "[\\r\\n\\t]+", " ") %>%
       stringr::str_squish()
     dplyr::if_else(
-      is.na(val) | !nzchar(val) | stringr::str_to_upper(val) %in% c("NA", "NS", "NONE", "—", "-"),
+      is.na(val) | !nzchar(val) | stringr::str_to_upper(val) %in% c("NA", "NS", "NONE", "\u2014", "-"),
       NA_character_,
       val
     )
@@ -3313,6 +4239,42 @@ make_non_aus_intl_tb <- function(data_tb) {
       )
     )
 }
+
+#' Audit qa_overrides_37_tb against visual_compare_tb for silent misses (Report 1)
+#'
+#' @param overrides_tb ingested_ls$qa_overrides_37_tb.
+#' @param vc_tb aus_def$pipe_ls$visual_compare_tb.
+#' @return Tibble indicating matched row counts for every override entry.
+#' @export
+make_override_audit_tb <- function(overrides_tb, vc_tb) {
+  norm_chr <- function(x) tolower(trimws(dplyr::coalesce(as.character(x), "")))
+  n_match <- vapply(seq_len(nrow(overrides_tb)), function(i) {
+    ov <- overrides_tb[i, , drop = FALSE]
+    hit <- norm_chr(vc_tb$Paper_id) == norm_chr(ov$Paper_id)
+    for (col in c("Perspective", "Time_Horizon", "Outcome_Measure")) {
+      val <- norm_chr(ov[[col]])
+      if (nzchar(val) && col %in% names(vc_tb)) {
+        hit <- hit & (norm_chr(vc_tb[[col]]) == val)
+      }
+    }
+    int_ov <- trimws(dplyr::coalesce(as.character(ov$Final_Intervention), ""))
+    if (nzchar(int_ov) && "Final_Intervention" %in% names(vc_tb)) {
+      is_contains <- startsWith(int_ov, "contains:")
+      pat <- if (is_contains) sub("^contains:", "", int_ov) else int_ov
+      hit <- hit & grepl(pat, dplyr::coalesce(vc_tb$Final_Intervention, ""),
+                         ignore.case = is_contains, fixed = !is_contains)
+    }
+    sum(hit, na.rm = TRUE)
+  }, integer(1))
+
+  overrides_tb |>
+    dplyr::mutate(
+      Matched_VC_Rows = n_match,
+      Audit_Status    = dplyr::if_else(.data$Matched_VC_Rows == 0L, "SILENT_MISS", "Matched")
+    ) |>
+    dplyr::arrange(.data$Audit_Status, .data$Paper_id)
+}
+
 
 #' Compute Paper-Level PPP and CPI Conversion Factors
 #'
@@ -3701,6 +4663,112 @@ make_pf_summary_level_tb <- function(data_tb, grp_cols_chr) {
     dplyr::arrange(dplyr::desc(.data$Papers), dplyr::across(dplyr::all_of(grp_cols_chr)))
 }
 
+#' Build Report 3 Policy Sensitivity Envelope from cached cohorts
+#'
+#' Keeps Neuromodulation IN scope by default and Prevention excluded per study protocol.
+#' Uses update_to_filter_intl() directly for International presets and separates
+#' SW-quadrant WTA rows ("per QALY/DALY lost", e.g., Paper 491) from NE-quadrant WTP sweeps.
+#'
+#' @param aus_def_ls Cached make_cohort_ce_results_ls("Australia", ...) object.
+#' @param intl_all_persp_ls Cached INTL object run with perspective_priority_chr = NULL.
+#' @param ingested_ls Full ingested inputs list (used only if upstream toggle requested).
+#' @param run_upstream_toggles_lgl Logical; if TRUE, also runs exclude_neuromod sensitivity.
+#' @return List with summary_tb, wtp_sweep_tb (NE-quadrant ICERs), and wta_rows_tb.
+#' @export
+make_policy_grid_ls <- function(aus_def_ls,
+                                intl_all_persp_ls,
+                                ingested_ls = NULL,
+                                run_upstream_toggles_lgl = FALSE) {
+  summarise_tb <- function(df, preset_1L_chr, cohort_1L_chr) {
+    cls <- dplyr::coalesce(as.character(df$CE_Classification), "NA_Unclassified")
+    tibble::tibble(
+      Preset        = preset_1L_chr,
+      Cohort        = cohort_1L_chr,
+      Papers        = dplyr::n_distinct(df$Paper_id),
+      Comparisons   = nrow(df),
+      CE_n          = sum(cls == "CE"),
+      Marginally_CE = sum(cls == "Marginally CE"),
+      Not_CE_n      = sum(cls == "Not CE"),
+      Uncertain_n   = sum(cls == "Uncertain"),
+      NA_n          = sum(cls == "NA_Unclassified")
+    )
+  }
+
+  intl_raw <- intl_all_persp_ls$classified_tb
+  intl_hc <- update_to_filter_intl(intl_raw)
+  intl_soc <- update_to_filter_intl(
+    intl_raw,
+    perspective_priority_chr = c("Societal", "Healthcare", "Payer",
+                                 "Provider", "Unspecified_Multi_Perspective")
+  )
+  intl_out <- update_to_filter_intl(
+    intl_raw,
+    dedup_order_1L_chr = "outcome_first"
+  )
+  intl_keep_unk <- update_to_filter_intl(
+    intl_raw,
+    suppress_unknown_ce_1L_lgl = FALSE
+  )
+
+  rows_ls <- list(
+    summarise_tb(aus_def_ls$classified_tb, "Baseline (Neuromod IN, Prev OUT)", "Australia"),
+    summarise_tb(intl_raw, "All Perspectives (Uncollapsed)", "International"),
+    summarise_tb(intl_hc, "Default: Healthcare-First + Persp-First", "International"),
+    summarise_tb(intl_soc, "Sensitivity: Societal-First Collapse", "International"),
+    summarise_tb(intl_out, "Sensitivity: Outcome-First Collapse", "International"),
+    summarise_tb(intl_keep_unk, "Sensitivity: Keep Unknown CE Rows", "International")
+  )
+
+  if (isTRUE(run_upstream_toggles_lgl) && !is.null(ingested_ls)) {
+    aus_no_nm <- make_cohort_ce_results_ls(
+      "Australia", ingested_ls, exclude_neuromod_1L_lgl = TRUE, export_html_1L_lgl = FALSE
+    )$classified_tb
+    rows_ls[[length(rows_ls) + 1L]] <- summarise_tb(
+      aus_no_nm, "Sensitivity: Exclude Neuromod", "Australia"
+    )
+  }
+
+  # Separate NE-quadrant ICERs from SW-quadrant WTA ("per QALY/DALY lost") ratios
+  aus_tb <- aus_def_ls$classified_tb
+  txt_chr <- dplyr::coalesce(as.character(aus_tb$Final_Result_Text), "")
+  is_wta <- grepl("per\\s*(qaly|daly)\\s*lost", txt_chr, ignore.case = TRUE)
+
+  num_pool <- aus_tb |>
+    dplyr::mutate(.is_wta = is_wta) |>
+    dplyr::filter(
+      .data$Cost_Effectiveness_Status == "Numeric",
+      !is.na(.data$Outcome_Measure),
+      !is.na(.data$Cost_Effectiveness_Value),
+      .data$Cost_Effectiveness_Value >= 0
+    )
+
+  icer_rows <- num_pool |> dplyr::filter(!.data$.is_wta)
+  wta_rows_tb <- num_pool |>
+    dplyr::filter(.data$.is_wta) |>
+    dplyr::select(dplyr::any_of(c(
+      "Paper_id", "Author_Year", "Outcome_Measure",
+      "Cost_Effectiveness_Value", "CE_Classification", "Final_Result_Text"
+    )))
+
+  # Sweep A$50k (common benchmark) plus Heatmap policy thresholds A$64k & A$96k
+  wtp_sweep_tb <- dplyr::bind_rows(lapply(c(50000, 64000, 96000), function(wtp) {
+    tibble::tibble(
+      WTP_AUD       = wtp,
+      n_ICER_rows   = nrow(icer_rows),
+      Below_WTP_n   = sum(icer_rows$Cost_Effectiveness_Value <= wtp),
+      Above_WTP_n   = sum(icer_rows$Cost_Effectiveness_Value > wtp),
+      Pct_Below_WTP = round(100 * mean(icer_rows$Cost_Effectiveness_Value <= wtp), 1),
+      n_WTA_Excl    = nrow(wta_rows_tb)
+    )
+  }))
+
+  list(
+    summary_tb   = dplyr::bind_rows(rows_ls),
+    wtp_sweep_tb = wtp_sweep_tb,
+    wta_rows_tb  = wta_rows_tb
+  )
+}
+
 #' Run Pooled Cost-Effectiveness Synthesis Pipeline
 #'
 #' Combines Australian and international cohorts, generates divergence tables, and optionally exports report workbooks.
@@ -3708,30 +4776,44 @@ make_pf_summary_level_tb <- function(data_tb, grp_cols_chr) {
 #' @param ingested_ls Named list of ingested EAG workbook sheets and metadata.
 #' @param cohort_ce_ls Named list of cohort-level cost-effectiveness result bundles produced by `make_cohort_ce_results_ls()`.
 #' @param export_outputs_1L_lgl Logical scalar; whether to write pooled analysis tables and workbooks to disk.
+#' @param intl_dedup_ls Optional named list of arguments forwarded to
+#'   `update_to_filter_intl()` (for example, `perspective_priority_chr`,
+#'   `outcome_priority_chr`, `dedup_order_1L_chr`,
+#'   `suppress_unknown_ce_1L_lgl`). `NULL` uses `update_to_filter_intl()`
+#'   defaults.
 #'
 #' @return Named list of pooled and cohort-stratified cost-effectiveness tables.
 #' @export
-make_pooled_ce_analysis_ls <- function(ingested_ls, cohort_ce_ls, export_outputs_1L_lgl = TRUE) {
+make_pooled_ce_analysis_ls <- function(
+    ingested_ls,
+    cohort_ce_ls,
+    export_outputs_1L_lgl = TRUE,
+    intl_dedup_ls = NULL
+) {
   paths_ls <- ingested_ls[["paths_ls"]]
 
-  # 1. Harmonize & filter both cohorts in a single canonical pass
+  if (!is.null(intl_dedup_ls)) {
+    if (!is.list(intl_dedup_ls) ||
+        (length(intl_dedup_ls) > 0L && (is.null(names(intl_dedup_ls)) || any(!nzchar(names(intl_dedup_ls)))))) {
+      stop("`intl_dedup_ls` must be a named list of arguments for `update_to_filter_intl()`, or NULL.", call. = FALSE)
+    }
+    if ("tb" %in% names(intl_dedup_ls)) {
+      stop("Do not include `tb` in `intl_dedup_ls`; it is supplied automatically.", call. = FALSE)
+    }
+  }
+
+  # 1. Harmonize both cohorts (intervention exclusions handled upstream in make_cohort_ce_results_ls())
   aus_harm_tb <- cohort_ce_ls[["aus"]][["classified_tb"]] %>%
     transform_to_harmonize_pf_taxonomy() %>%
-    dplyr::filter(
-      !stringr::str_detect(
-        dplyr::coalesce(.data[["Class_PF_Category"]], ""),
-        stringr::regex("^Medications and procedures \\(out of scope\\)$", ignore_case = TRUE)
-      ),
-      !stringr::str_detect(
-        dplyr::coalesce(.data[["Final_Intervention"]], ""),
-        stringr::regex("neuromodulation|\\bect\\b|electroconvulsive|\\brtms\\b|transcranial", ignore_case = TRUE)
-      )
-    ) %>%
     dplyr::mutate(Cohort = "Australia")
 
-  intl_filt_tb <- cohort_ce_ls[["intl"]][["classified_tb"]] %>%
-    update_to_filter_intl() %>%
-    transform_to_harmonize_pf_taxonomy() %>%
+  intl_filt_tb <- do.call(
+    update_to_filter_intl,
+    c(
+      list(tb = cohort_ce_ls[["intl"]][["classified_tb"]]),
+      if (is.null(intl_dedup_ls)) list() else intl_dedup_ls
+    )
+  ) %>%
     dplyr::mutate(Cohort = "International")
 
   pooled_tb <- dplyr::bind_rows(aus_harm_tb, intl_filt_tb)
@@ -3771,8 +4853,7 @@ make_pooled_ce_analysis_ls <- function(ingested_ls, cohort_ce_ls, export_outputs
 
   stopifnot(all(intl_hq_coded_tb[["Paper_id"]] == intl_hq_coded_tb[[".paper_id_chk"]], na.rm = TRUE))
   intl_hq_coded_tb <- intl_hq_coded_tb %>%
-    dplyr::select(-".paper_id_chk") %>%
-    dplyr::filter(dplyr::coalesce(.data[["Intervention_Description_Code"]], "") != "Neuromodulation")
+    dplyr::select(-".paper_id_chk")
 
   aus_hq_coded_tb <- aus_harm_tb %>%
     dplyr::filter(get_high_quality_lgl(.data[["Quality"]])) %>%
@@ -4716,7 +5797,9 @@ make_ppp_cpi_harmonised_ls <- function(
     CE_Point_Coverage      = round(100 * mean(!is.na(m_tb$Cost_Effectiveness_Value) |
                                                 dplyr::coalesce(m_tb$Cost_Effectiveness_Status, "") %in% c("Dominant", "Dominated", "Similar")), 1L),
     CE_CI_Coverage         = round(100 * mean(!is.na(m_tb$CE_CI_Lower_Status)), 1L),
-    CE_CI_Backfilled_N     = sum(stringr::str_starts(dplyr::coalesce(m_tb$CE_CI_Source, ""), "Extended_Backfill")),
+    CE_CI_Backfilled_N = sum(stringr::str_detect(
+      dplyr::coalesce(m_tb$CE_CI_Source, ""), "^(?:Extended|Summary)_Backfill"
+    )),
     Flagged_Rows           = length(non_empty_flags),
     Unmatched_Ext_Items    = if (!is.null(he_pipe_ls$unmatched_ext_tb)) nrow(he_pipe_ls$unmatched_ext_tb) else NA_integer_
   )
@@ -4771,7 +5854,10 @@ make_reporting_master_tb <- function(
     paper_metadata_tb,
     grain_cols_chr
 ) {
-  has_row_id <- ".summary_row_id" %in% names(master_candidate_tb)
+  has_row_id   <- ".summary_row_id" %in% names(master_candidate_tb)
+  has_item_nbr <- "CE_Item_Nbr" %in% names(master_candidate_tb)
+  has_ce_prob  <- "CE_Probability" %in% names(master_candidate_tb)
+  has_ce_wtp   <- "CE_Prob_WTP" %in% names(master_candidate_tb)
 
   out_tb <- master_candidate_tb %>%
     dplyr::left_join(paper_metadata_tb, by = "Paper_id") %>%
@@ -4796,6 +5882,9 @@ make_reporting_master_tb <- function(
       CE_CI_Upper        = CI_Upper_Value_Adjusted,
       CE_CI_Lower_Status = CI_Lower_Status,
       CE_CI_Upper_Status = CI_Upper_Status,
+      CE_Item_Nbr = if (has_item_nbr) as.character(.data$CE_Item_Nbr) else NA_character_,
+      CE_Probability = if (has_ce_prob) as.numeric(.data$CE_Probability) else NA_real_,
+      CE_Prob_WTP    = if (has_ce_wtp)  as.numeric(.data$CE_Prob_WTP)  else NA_real_,
 
       # Study & intervention metadata
       Evaluation_Method,
@@ -4814,7 +5903,8 @@ make_reporting_master_tb <- function(
       Comparison_Provenance,
       Cost_Attachment_Method,
       Final_Result_Text,
-      .summary_row_id = if (has_row_id) as.integer(.data$.summary_row_id) else NA_integer_
+      .summary_row_id = if (has_row_id) as.integer(.data$.summary_row_id) else NA_integer_,
+      .src_row_ord    = dplyr::row_number()
     ) %>%
     dplyr::arrange(
       dplyr::across(dplyr::all_of(grain_cols_chr))
@@ -4822,6 +5912,9 @@ make_reporting_master_tb <- function(
 
   if (!has_row_id) {
     out_tb <- dplyr::select(out_tb, -".summary_row_id")
+  }
+  if (!has_item_nbr) {
+    out_tb <- dplyr::select(out_tb, -"CE_Item_Nbr")
   }
   out_tb
 }
@@ -4845,7 +5938,7 @@ make_result_classification <- function(label_chr) {
 
     stringr::str_detect(
       label_chr,
-      "^[-−]?\\$|^[-−]?[0-9]"
+      "^[-\u2212]?\\$|^[-\u2212]?[0-9]"
     ) ~
       "Numeric",
 
@@ -5160,7 +6253,7 @@ make_reviewer_guide_html <- function(
 make_row_footnote_labels_chr <- function(sub_tb) {
   desc_chr     <- stringr::str_squish(as.character(sub_tb[["Specific_Interventions"]]))
   has_desc_lgl <- !is.na(desc_chr) & nzchar(desc_chr) &
-    !desc_chr %in% c("—", "-", "NA", "No detailed intervention description recorded.")
+    !desc_chr %in% c("\u2014", "-", "NA", "No detailed intervention description recorded.")
   labels_chr   <- rep(NA_character_, nrow(sub_tb))
   if (any(has_desc_lgl)) {
     labels_chr[has_desc_lgl] <- make_alpha_footnote_labels_chr(sum(has_desc_lgl))
@@ -5207,7 +6300,26 @@ make_sec_a_ce_chr <- function(
     t_high_aud_1L_dbl = 96000,
     prob_cut_1L_dbl   = 0.60
 ) {
-  wtp_ref_dbl <- dplyr::coalesce(work_tb$.study_wtp_aud_dbl, work_tb$.ce_val_dbl)
+  wtp_ref_dbl  <- dplyr::coalesce(work_tb$.study_wtp_aud_dbl, work_tb$.ce_val_dbl)
+  prob_wtp_dbl <- get_vec_typed(work_tb, ".prob_wtp_dbl", "numeric")
+
+  # CEAC monotonicity guards (NA CE_Prob_WTP preserves legacy behaviour):
+  #   p >= cut at WTP <= T  =>  p >= cut at T
+  #   p <  cut at WTP >= T  =>  p <  cut at T
+  prob_low_ge_lgl <- work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl >= prob_cut_1L_dbl &
+    (is.na(prob_wtp_dbl) | prob_wtp_dbl <= t_low_aud_1L_dbl)
+  prob_low_lt_lgl <- work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl < prob_cut_1L_dbl &
+    (is.na(prob_wtp_dbl) | prob_wtp_dbl >= t_low_aud_1L_dbl)
+
+  prob_mid_ge_lgl <- work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl >= prob_cut_1L_dbl &
+    (is.na(prob_wtp_dbl) | prob_wtp_dbl <= t_high_aud_1L_dbl)
+  prob_mid_lt_lgl <- work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl < prob_cut_1L_dbl &
+    (is.na(prob_wtp_dbl) | prob_wtp_dbl >= t_high_aud_1L_dbl)
+
+  prob_high_ge_lgl <- work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl >= prob_cut_1L_dbl &
+    (is.na(prob_wtp_dbl) | prob_wtp_dbl <= t_high_aud_1L_dbl)
+  prob_high_lt_lgl <- work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl < prob_cut_1L_dbl &
+    (is.na(prob_wtp_dbl) | prob_wtp_dbl >= t_high_aud_1L_dbl)
 
   dplyr::case_when(
     work_tb$.stat_chr == "ROI" & !is.na(work_tb$.ce_val_dbl) & work_tb$.ce_val_dbl > 1 &
@@ -5234,8 +6346,8 @@ make_sec_a_ce_chr <- function(
     work_tb$.stat_chr == "ICER" &
       (work_tb$.ce_status_chr == "dominant" | (!is.na(wtp_ref_dbl) & wtp_ref_dbl < t_low_aud_1L_dbl)) ~
       dplyr::case_when(
-        work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl >= prob_cut_1L_dbl ~ "CE",
-        work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl < prob_cut_1L_dbl  ~ "Uncertain",
+        prob_low_ge_lgl ~ "CE",
+        prob_low_lt_lgl ~ "Uncertain",
         work_tb$.has_ce_ci_lgl & work_tb$.ce_hi_dbl < t_low_aud_1L_dbl ~ "CE",
         work_tb$.has_ce_ci_lgl & work_tb$.ce_lo_dbl >= t_low_aud_1L_dbl &
           work_tb$.ce_hi_dbl <= t_high_aud_1L_dbl ~ "Marginally CE",
@@ -5246,8 +6358,8 @@ make_sec_a_ce_chr <- function(
     work_tb$.stat_chr == "ICER" & !is.na(wtp_ref_dbl) &
       wtp_ref_dbl >= t_low_aud_1L_dbl & wtp_ref_dbl <= t_high_aud_1L_dbl ~
       dplyr::case_when(
-        work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl >= prob_cut_1L_dbl ~ "Marginally CE",
-        work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl < prob_cut_1L_dbl  ~ "Uncertain",
+        prob_mid_ge_lgl ~ "Marginally CE",
+        prob_mid_lt_lgl ~ "Uncertain",
         work_tb$.has_ce_ci_lgl & work_tb$.ce_lo_dbl >= t_low_aud_1L_dbl &
           work_tb$.ce_hi_dbl <= t_high_aud_1L_dbl ~ "Marginally CE",
         work_tb$.has_ce_ci_lgl & work_tb$.ce_hi_dbl > t_high_aud_1L_dbl ~ "Uncertain",
@@ -5257,8 +6369,8 @@ make_sec_a_ce_chr <- function(
     work_tb$.stat_chr == "ICER" & !is.na(wtp_ref_dbl) & wtp_ref_dbl > t_high_aud_1L_dbl ~
       dplyr::case_when(
         work_tb$.has_ce_ci_lgl & work_tb$.ce_lo_dbl > t_high_aud_1L_dbl ~ "Not CE",
-        work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl < prob_cut_1L_dbl  ~ "Not CE",
-        (!work_tb$.has_prob_lgl & !work_tb$.has_ce_ci_lgl)              ~ "Not CE",
+        prob_high_lt_lgl ~ "Not CE",
+        (!(prob_high_ge_lgl | prob_high_lt_lgl) & !work_tb$.has_ce_ci_lgl) ~ "Not CE",
         TRUE ~ "Uncertain"
       ),
 
@@ -5363,6 +6475,32 @@ make_side_by_side_pf_tb <- function(aus_tb, intl_tb, pool_tb, key_cols_chr) {
     include_extended_pct_1L_lgl = FALSE
   ) %>%
     dplyr::arrange(dplyr::desc(.data[["Pooled_Papers"]]), dplyr::desc(.data[["Pooled_Comparisons"]]))
+}
+
+#' Track row attrition from visual_compare_tb to classified_tb (Report 1)
+#'
+#' @param cohort_ce_ls Output from make_cohort_ce_results_ls().
+#' @param cohort_1L_chr Display label ("Australia" or "International").
+#' @return Tibble of Paper_id row counts before/after collapse.
+#' @export
+make_stage_attrition_tb <- function(cohort_ce_ls, cohort_1L_chr) {
+  vc_tb <- cohort_ce_ls$pipe_ls$visual_compare_tb
+  cl_tb <- cohort_ce_ls$classified_tb
+
+  vc_n <- vc_tb |>
+    dplyr::count(.data$Paper_id, name = "Rows_Visual_Compare")
+  cl_n <- cl_tb |>
+    dplyr::count(.data$Paper_id, name = "Rows_Classified")
+
+  dplyr::full_join(vc_n, cl_n, by = "Paper_id") |>
+    dplyr::mutate(
+      Cohort          = cohort_1L_chr,
+      Rows_Visual_Compare = dplyr::coalesce(.data$Rows_Visual_Compare, 0L),
+      Rows_Classified = dplyr::coalesce(.data$Rows_Classified, 0L),
+      Rows_Dropped    = .data$Rows_Visual_Compare - .data$Rows_Classified
+    ) |>
+    dplyr::select("Cohort", "Paper_id", "Rows_Visual_Compare", "Rows_Classified", "Rows_Dropped") |>
+    dplyr::arrange(dplyr::desc(.data$Rows_Dropped), .data$Paper_id)
 }
 
 #' Assemble Stage 1 Master Evaluation Bundle
@@ -5555,6 +6693,11 @@ make_stage1_master_ls <- function(
   )
 
   processed_tb <- processed_tb %>%
+    transform_to_expand_pattern_b_arms(
+      source_col              = CE_Results_Raw,
+      perspective_patterns_ls = ont$perspective_patterns_ls,
+      require_inner_persp_lgl = TRUE
+    ) %>%
     transform_to_expand_perspectives(
       source_col              = CE_Results_Raw,
       perspective_patterns_ls = ont$perspective_patterns_ls,
@@ -5742,7 +6885,11 @@ make_stage1_master_ls <- function(
   final_normalized_tb <- final_normalized_tb %>%
     dplyr::mutate(
       Final_Result_Status      = dplyr::coalesce(.data$Expanded_Result_Status,      .data$Categorical_Result_Status,      .data$Result_Status),
-      Final_Result_Value       = dplyr::coalesce(.data$Expanded_Result_Value,       .data$Categorical_Result_Value,       .data$Result_Value),
+      Final_Result_Value = dplyr::case_when(
+        !is.na(.data$Expanded_Result_Status)    ~ .data$Expanded_Result_Value,
+        !is.na(.data$Categorical_Result_Status) ~ .data$Categorical_Result_Value,
+        TRUE                                    ~ .data$Result_Value
+      ),
       Final_Result_Text        = dplyr::coalesce(.data$Expanded_Dimension_Text,     .data$Categorical_Result_Text,        .data$Point_Estimate_Text),
       Final_Result_Value_Scale = dplyr::coalesce(.data$Expanded_Result_Value_Scale, .data$Categorical_Result_Value_Scale, .data$Result_Value_Scale)
     ) %>%
@@ -5945,14 +7092,17 @@ make_stage1_master_ls <- function(
     tibble::tibble(Paper_id = character(), Comparator_Metadata = character())
   }
 
-  # 7. Assemble & deduplicate economic evaluation units (preserving .summary_row_id)
-  has_sum_row_id <- ".summary_row_id" %in% names(final_normalized_tb)
+  # 7. Assemble & deduplicate economic evaluation units (preserving .summary_row_id & CE_Item_Nbr)
+  has_sum_row_id  <- ".summary_row_id" %in% names(final_normalized_tb)
+  has_ce_item_nbr <- "CE_Item_Nbr" %in% names(final_normalized_tb)
 
   economic_evaluation_unit_tb <- final_normalized_tb %>%
     dplyr::filter(!is.na(.data$Statistic_Type)) %>%
+    transform_to_extract_ce_probability(source_col = Final_Result_Text) %>%
     dplyr::transmute(
-      .summary_row_id           = if (has_sum_row_id) as.integer(.data$.summary_row_id) else NA_integer_,
-      Paper_id                  = .data$Paper_id,
+      .summary_row_id = if (has_sum_row_id) as.integer(.data$.summary_row_id) else NA_integer_,
+      CE_Item_Nbr = if (has_ce_item_nbr) as.character(.data$CE_Item_Nbr) else NA_character_,
+      Paper_id        = .data$Paper_id,
       Evaluation_Method         = .data$`Evaluation methods`,
       Perspective               = .data$Normalized_Perspective,
       Time_Horizon              = .data$Time_Horizon,
@@ -5964,6 +7114,8 @@ make_stage1_master_ls <- function(
       CI_Upper_Value_Adjusted   = .data$CI_Upper_Value_Adjusted,
       CI_Lower_Status           = .data$CI_Lower_Status,
       CI_Upper_Status           = .data$CI_Upper_Status,
+      CE_Probability            = .data$CE_Probability,
+      CE_Prob_WTP               = .data$CE_Prob_WTP,
       Final_Result_Text         = .data$Final_Result_Text
     ) %>%
     dplyr::left_join(comparison_link_tb,      by = c("Paper_id", "Final_Result_Text")) %>%
@@ -6234,13 +7386,13 @@ make_stage1_ontology_ls <- function(
       Outcome = c("incremental outcomes:", "incremental outcome:", "outcome:")
     ),
     outcome_value_patterns_ls = list(
-      QALY    = "[-−+]?[0-9,.]+\\s+QALYs?",
-      DALY    = "[-−+]?[0-9,.]+\\s+DALYs?",
-      HONOS   = "[-−+]?[0-9,.]+",
-      MDE_DAY = "[-−+]?[0-9,.]+\\s+mde\\s+days?",
-      PSP     = "[-−+]?[0-9,.]+\\s+PSP",
-      RELAPSE = "[-−+]?[0-9,.]+\\s+relapse",
-      K10     = "[-−+]?[0-9,.]+\\s+at\\s+[0-9]+\\s+months|[-−+]?[0-9,.]+\\s+point"
+      QALY    = "[-\u2212+]?[0-9,.]+\\s+QALYs?",
+      DALY    = "[-\u2212+]?[0-9,.]+\\s+DALYs?",
+      HONOS   = "[-\u2212+]?[0-9,.]+",
+      MDE_DAY = "[-\u2212+]?[0-9,.]+\\s+mde\\s+days?",
+      PSP     = "[-\u2212+]?[0-9,.]+\\s+PSP",
+      RELAPSE = "[-\u2212+]?[0-9,.]+\\s+relapse",
+      K10     = "[-\u2212+]?[0-9,.]+\\s+at\\s+[0-9]+\\s+months|[-\u2212+]?[0-9,.]+\\s+point"
     ),
     outcome_ratio_patterns_chr = c("cost per", "incremental cost per", "icer"),
     multidimension_outcome_patterns_ls = list(
@@ -6293,7 +7445,7 @@ make_stage1_ontology_ls <- function(
         "cost neutral"
       )
     ),
-    numeric_patterns_chr         = c("\\$\\s*[0-9]", "[-−]?[0-9]+(?:\\.[0-9]+)?"),
+    numeric_patterns_chr         = c("\\$\\s*[0-9]", "[-\u2212]?[0-9]+(?:\\.[0-9]+)?"),
     multi_dimension_patterns_chr = c("QALY; DALY", "QALY; PSP", "QALY; RELAPSE", "DALY; MDE_DAY"),
     horizon_patterns_ls = list(
       `3-month` = c("3-month", "3 month"),
@@ -6362,9 +7514,9 @@ make_stage1_triage_ls <- function(pipe_ls, raw_data_ls) {
   unexpanded_text_suspects_tb <- master_tb %>%
     dplyr::mutate(
       .txt          = dplyr::coalesce(as.character(.data$Final_Result_Text), ""),
-      .n_currency   = stringr::str_count(.data$.txt, "(?:\\$|AUD|USD|GBP|EUR|CAD|NZD|£|€)\\s*-?\\d"),
+      .n_currency   = stringr::str_count(.data$.txt, "(?:\\$|AUD|USD|GBP|EUR|CAD|NZD|\u00a3|\u20ac)\\s*-?\\d"),
       .has_multi_yr = stringr::str_count(.data$.txt, "(?i)\\b\\d+\\s*[- ]?(?:year|yr|month|mo|week|wk)s?\\b") >= 2L,
-      .has_list_sep = stringr::str_detect(.data$.txt, "(?:^|\\n)\\s*(?:[a-d]\\)|[•\\-\\*])\\s+|;\\s*(?:\\$|AUD|USD|ICER|Dominant)"),
+      .has_list_sep = stringr::str_detect(.data$.txt, "(?:^|\\n)\\s*(?:[a-d]\\)|[\u2022\\-\\*])\\s+|;\\s*(?:\\$|AUD|USD|ICER|Dominant)"),
       Suspect_Reason = dplyr::case_when(
         .data$.n_currency >= 3L ~ "3+_Currency_Values_In_Single_Unit",
         .data$.has_multi_yr     ~ "Multiple_Time_Horizons_In_Single_Unit",
@@ -6490,7 +7642,7 @@ make_study_meta_tb <- function(
     parts[1L]
   }
 
-  # Parse structured pricing strings like "2018–19 AUD\r\nNo discount", "2010/2011", "2017 (GBP)", "NR (assumed 2010)"
+  # Parse structured pricing strings like "2018-19 AUD\r\nNo discount", "2010/2011", "2017 (GBP)", "NR (assumed 2010)"
   parse_pricing_field <- function(txt) {
     if (is.na(txt) || !nzchar(stringr::str_squish(txt))) {
       return(list(year = NA_integer_, curr = NA_character_, assumed = FALSE))
@@ -6506,15 +7658,15 @@ make_study_meta_tb <- function(
     )
     if (is.na(curr_hit)) {
       curr_hit <- dplyr::case_when(
-        stringr::str_detect(first_ln, "£")           ~ "GBP",
-        stringr::str_detect(first_ln, "€")           ~ "EUR",
+        stringr::str_detect(first_ln, "\u00a3")           ~ "GBP",
+        stringr::str_detect(first_ln, "\u20ac")           ~ "EUR",
         stringr::str_detect(first_ln, "(?i)AU\\$|A\\$") ~ "AUD",
         stringr::str_detect(first_ln, "(?i)US\\$")   ~ "USD",
         TRUE                                         ~ NA_character_
       )
     }
 
-    # Check financial year range first (e.g. 2018-19, 2018–19, 2010/2011, 2013-2014) -> end year
+    # Check financial year range first (e.g. 2018-19, 2018-19, 2010/2011, 2013-2014) -> end year
     fy_m <- stringr::str_match(first_ln, "(199\\d|20[0-2]\\d)\\s*[-/\u2013\u2014]\\s*(199\\d|20[0-2]\\d|\\d{2})")
     yr <- NA_integer_
     if (!is.na(fy_m[1L, 1L])) {
@@ -6884,8 +8036,8 @@ make_summary_dt <- function(summary_tb, page_len_int = 25L) {
 #' @export
 make_summary_of_extra_col <- function(vec, sep_1L = "; ") {
   vals <- unique(stats::na.omit(stringr::str_squish(as.character(vec))))
-  vals <- vals[nzchar(vals) & !vals %in% c("NA", "—", "-")]
-  if (length(vals) == 0L) "—" else paste(vals, collapse = sep_1L)
+  vals <- vals[nzchar(vals) & !vals %in% c("NA", "\u2014", "-")]
+  if (length(vals) == 0L) "\u2014" else paste(vals, collapse = sep_1L)
 }
 
 #' Audit Unmatched Extended Cost and Outcome Candidates
@@ -6937,6 +8089,16 @@ make_unmatched_ext_audit_tb <- function(master_ci_tb, ext_cost_out_tb) {
 #' @param prob_cut_1L_dbl Numeric scalar probability threshold used to classify probabilistic cost-effectiveness.
 #' @param html_file_name_1L_chr Scalar character filename for the rendered HTML comparison report.
 #' @param export_prefix_1L_chr Scalar character filename prefix used when exporting visual-comparison tables.
+#' @param allow_ce_only_lgl Logical scalar; if `TRUE` (default), retains rows
+#' @param exclude_neuromod_1L_lgl Logical scalar; if `TRUE`, records that
+#'   neuromodulation arms are excluded by `make_cohort_ce_results_ls()`.
+#'   Defaults to `FALSE`.
+#' @param exclude_med_proc_1L_lgl Logical scalar; if `TRUE`, records that
+#'   pharmacotherapy and `"Medications and procedures (out of scope)"` rows
+#'   are excluded by `make_cohort_ce_results_ls()`. Defaults to `FALSE`.
+#'   with any cost-effectiveness value, status, or reviewer code even when
+#'   incremental cost/outcome fields are missing. If `FALSE`, restricts to rows
+#'   with a complete cost-outcome-CE trio or `Dominant`/`Dominated` status.
 #'
 #' @return Named list of visual-comparison batch settings.
 #' @export
@@ -6947,23 +8109,28 @@ make_vc_pipeline_config_ls <- function(
     file_names_chr,
     sheet_names_chr,
     macro_cache_path_1L_chr,
-    qa_overrides_tb           = NULL,
+    qa_overrides_tb = NULL,
     exclude_interventions_chr = character(0),
     exclude_qa_pattern_1L_chr = "DISAGREE|IMPLAUSIBLE",
     exclude_conv_statuses_chr = c("Implausible_Conversion", "Minor_Source_Diff"),
-    t_low_aud_1L_dbl          = 64000,
-    t_high_aud_1L_dbl         = 96000,
-    wtp_aud_1L_dbl            = 96000,
-    prob_cut_1L_dbl           = 0.60,
-    html_file_name_1L_chr     = "value_catalogue_9col_classified.html",
-    export_prefix_1L_chr      = "value_catalogue_classified"
+    t_low_aud_1L_dbl = 64000,
+    t_high_aud_1L_dbl = 96000,
+    wtp_aud_1L_dbl = 96000,
+    prob_cut_1L_dbl = 0.6,
+    html_file_name_1L_chr = "value_catalogue_9col_classified.html",
+    export_prefix_1L_chr = "value_catalogue_classified",
+    allow_ce_only_lgl = TRUE,
+    exclude_neuromod_1L_lgl = FALSE,
+    exclude_med_proc_1L_lgl = FALSE
 ) {
   stopifnot(
     is.character(batch_id_1L_chr), length(batch_id_1L_chr) == 1L, nzchar(batch_id_1L_chr),
     is.character(input_dir_1L_chr), length(input_dir_1L_chr) == 1L,
     is.character(output_dir_1L_chr), length(output_dir_1L_chr) == 1L,
-    length(file_names_chr) == length(sheet_names_chr),
-    length(file_names_chr) > 0L
+    length(file_names_chr) == length(sheet_names_chr), length(file_names_chr) > 0L,
+    is.logical(allow_ce_only_lgl), length(allow_ce_only_lgl) == 1L, !is.na(allow_ce_only_lgl),
+    is.logical(exclude_neuromod_1L_lgl), length(exclude_neuromod_1L_lgl) == 1L, !is.na(exclude_neuromod_1L_lgl),
+    is.logical(exclude_med_proc_1L_lgl), length(exclude_med_proc_1L_lgl) == 1L, !is.na(exclude_med_proc_1L_lgl)
   )
 
   list(
@@ -6982,7 +8149,10 @@ make_vc_pipeline_config_ls <- function(
     wtp_aud_1L_dbl            = wtp_aud_1L_dbl,
     prob_cut_1L_dbl           = prob_cut_1L_dbl,
     html_file_name_1L_chr     = html_file_name_1L_chr,
-    export_prefix_1L_chr      = export_prefix_1L_chr
+    export_prefix_1L_chr      = export_prefix_1L_chr,
+    allow_ce_only_lgl         = allow_ce_only_lgl,
+    exclude_neuromod_1L_lgl   = exclude_neuromod_1L_lgl,
+    exclude_med_proc_1L_lgl   = exclude_med_proc_1L_lgl
   )
 }
 

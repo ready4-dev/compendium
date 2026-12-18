@@ -16,7 +16,7 @@ the matching numbered line when present.}
 Character vector of canonical reviewer CE labels.
 }
 \description{
-Parses raw reviewer CE judgment strings—including multi-arm \verb{(1) ... (2) ...}
-annotations—into canonical labels (\code{"CE"}, \code{"Marginally CE"}, \code{"Not CE"},
+Parses raw reviewer CE judgment strings-including multi-arm \verb{(1) ... (2) ...}
+annotations-into canonical labels (\code{"CE"}, \code{"Marginally CE"}, \code{"Not CE"},
 \code{"Uncertain"}).
 }

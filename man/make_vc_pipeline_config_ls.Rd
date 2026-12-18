@@ -20,7 +20,10 @@ make_vc_pipeline_config_ls(
   wtp_aud_1L_dbl = 96000,
   prob_cut_1L_dbl = 0.6,
   html_file_name_1L_chr = "value_catalogue_9col_classified.html",
-  export_prefix_1L_chr = "value_catalogue_classified"
+  export_prefix_1L_chr = "value_catalogue_classified",
+  allow_ce_only_lgl = TRUE,
+  exclude_neuromod_1L_lgl = FALSE,
+  exclude_med_proc_1L_lgl = FALSE
 )
 }
 \arguments{
@@ -55,6 +58,19 @@ make_vc_pipeline_config_ls(
 \item{html_file_name_1L_chr}{Scalar character filename for the rendered HTML comparison report.}
 
 \item{export_prefix_1L_chr}{Scalar character filename prefix used when exporting visual-comparison tables.}
+
+\item{allow_ce_only_lgl}{Logical scalar; if \code{TRUE} (default), retains rows}
+
+\item{exclude_neuromod_1L_lgl}{Logical scalar; if \code{TRUE}, records that
+neuromodulation arms are excluded by \code{make_cohort_ce_results_ls()}.
+Defaults to \code{FALSE}.}
+
+\item{exclude_med_proc_1L_lgl}{Logical scalar; if \code{TRUE}, records that
+pharmacotherapy and \code{"Medications and procedures (out of scope)"} rows
+are excluded by \code{make_cohort_ce_results_ls()}. Defaults to \code{FALSE}.
+with any cost-effectiveness value, status, or reviewer code even when
+incremental cost/outcome fields are missing. If \code{FALSE}, restricts to rows
+with a complete cost-outcome-CE trio or \code{Dominant}/\code{Dominated} status.}
 }
 \value{
 Named list of visual-comparison batch settings.

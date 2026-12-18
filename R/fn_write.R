@@ -524,6 +524,56 @@ write_styled_catalogue_dt <- function(
     )
 }
 
+#' Export Reports 1-3 as a reviewer-ready Excel action log
+#'
+#' @param out_xlsx_1L_chr Destination .xlsx path.
+#' @param lineage_tb Output of make_input_lineage_diff_tb() (optional).
+#' @param attrition_tb Combined make_stage_attrition_tb() output.
+#' @param qa_flags_tb Combined make_data_qa_flags_tb() output.
+#' @param contradictions_tb Combined make_algo_reviewer_diff_tb() output.
+#' @param policy_grid_ls Output of make_policy_grid_ls().
+#' @return Invisibly returns out_xlsx_1L_chr.
+#' @export
+write_validation_workbook <- function(out_xlsx_1L_chr,
+                                       lineage_tb = NULL,
+                                       attrition_tb = NULL,
+                                       qa_flags_tb = NULL,
+                                       contradictions_tb = NULL,
+                                       policy_grid_ls = NULL) {
+  add_log_cols <- function(df) {
+    if (is.null(df)) return(NULL)
+    df |> dplyr::mutate(Author_Response = "", Action_Taken = "", Status = "Open")
+  }
+
+  sheets_ls <- Filter(Negate(is.null), list(
+    R1_Lineage_Diff    = add_log_cols(lineage_tb),
+    R1_Stage_Attrition = add_log_cols(attrition_tb),
+    R2_Data_QA_Flags   = add_log_cols(qa_flags_tb),
+    R2_Contradictions  = add_log_cols(contradictions_tb),
+    R3_Policy_Envelope = if (!is.null(policy_grid_ls)) policy_grid_ls$summary_tb else NULL,
+    R3_WTP_Sweep       = if (!is.null(policy_grid_ls)) policy_grid_ls$wtp_sweep_tb else NULL,
+    R3_WTA_Excluded = if (!is.null(policy_grid_ls)) policy_grid_ls$wta_rows_tb else NULL
+  ))
+
+  out_dir <- dirname(out_xlsx_1L_chr)
+  if (!dir.exists(out_dir)) {
+    dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  }
+
+
+  if (requireNamespace("openxlsx", quietly = TRUE)) {
+    openxlsx::write.xlsx(sheets_ls, file = out_xlsx_1L_chr, overwrite = TRUE)
+  } else if (requireNamespace("writexl", quietly = TRUE)) {
+    writexl::write_xlsx(sheets_ls, path = out_xlsx_1L_chr)
+  } else {
+    stop("Install 'openxlsx' or 'writexl' to export the validation workbook.", call. = FALSE)
+  }
+  if (!file.exists(out_xlsx_1L_chr)) {
+    stop("Failed to write validation workbook: ", out_xlsx_1L_chr, call. = FALSE)
+  }
+  invisible(out_xlsx_1L_chr)
+}
+
 #' Export Full Value Catalogue Pipeline CSV, RDS, HTML, and PF Summary Deliverables
 #'
 #' @param classified_tb Classified catalogue tibble.

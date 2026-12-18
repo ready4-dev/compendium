@@ -14,6 +14,6 @@ Character vector of cleaned pipe-delimited strings (or \code{NA_character_}).
 }
 \description{
 Splits strings on \code{"|"}, squishes whitespace, removes placeholder/empty
-tokens (\code{"NA"}, \code{"NONE"}, \code{"TBD"}, \code{"—"}, \code{"-"}), and rejoins unique tokens
+tokens (\code{"NA"}, \code{"NONE"}, \code{"TBD"}, \code{"-"}, \code{"-"}), and rejoins unique tokens
 with \code{" | "}.
 }

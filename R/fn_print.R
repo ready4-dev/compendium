@@ -1,3 +1,47 @@
+#' Print an EE-type deduplication audit summary to console
+#' @param ee_filter_ls Named list returned by `make_ee_type_filter_ls()`.
+#' @param label_1L_chr Cohort label for console output.
+#' @return Invisibly returns `NULL`.
+#' @export
+print_ee_type_audit <- function(ee_filter_ls, label_1L_chr) {
+  tagged_tb  <- ee_filter_ls[["tagged_tb"]]
+  kept_tb    <- ee_filter_ls[["kept_tb"]]
+  dropped_tb <- ee_filter_ls[["dropped_tb"]]
+
+  agr_fn <- function(df) {
+    ok <- sum(df[["CE_Algo_Matches_Reviewer_lgl"]] %in% TRUE)
+    nn <- sum(!is.na(df[["CE_Algo_Matches_Reviewer_lgl"]]))
+    sprintf("%d/%d (%.1f%%)", ok, nn, 100 * ok / nn)
+  }
+  agr_txt <- if ("CE_Algo_Matches_Reviewer_lgl" %in% names(tagged_tb)) {
+    paste0(" | agree: ", agr_fn(tagged_tb), " -> ", agr_fn(kept_tb))
+  } else {
+    ""
+  }
+
+  cat(sprintf("\n=== %s: %d -> %d rows (%d dropped, %d papers)%s ===\n",
+              label_1L_chr, nrow(tagged_tb), nrow(kept_tb), nrow(dropped_tb),
+              dplyr::n_distinct(dropped_tb[["Paper_id"]]), agr_txt))
+  cat("Inherited CUA rows:", sum(tagged_tb[[".inherited_cua"]]), "\n")
+
+  if (nrow(dropped_tb) > 0L) {
+    cat("-- Dropped rows --\n")
+    dropped_tb |>
+      dplyr::transmute(
+        id  = .data[["Paper_id"]],
+        sr  = .data[[".summary_row_id"]],
+        per = substr(dplyr::coalesce(.data[["Perspective"]], ""), 1, 10),
+        th  = .data[["Time_Horizon"]],
+        st  = .data[["Statistic_Type"]],
+        ee  = .data[["EE_Type_Detail"]],
+        txt = substr(gsub("[\\r\\n]+", " ", dplyr::coalesce(.data[["Final_Result_Text"]], ""), perl = TRUE), 1, 36)
+      ) |>
+      as.data.frame() |>
+      print(right = FALSE, row.names = FALSE)
+  }
+  invisible(NULL)
+}
+
 #' Print Full Diagnostic Audit Trace for a Single Paper
 #'
 #' Prints raw summary and extended rows, Stage 1 ontology warnings,

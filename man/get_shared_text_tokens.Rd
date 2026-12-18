@@ -24,6 +24,6 @@ List of character vectors of unique retained tokens.
 }
 \description{
 Lowercases strings, splits on non-alphanumeric characters, and strips empty
-tokens, specified stopwords, and single-digit tokens (\code{"1"}–\code{"9"}).
+tokens, specified stopwords, and single-digit tokens (\code{"1"}-\code{"9"}).
 }
 \keyword{internal}

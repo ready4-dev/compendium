@@ -29,11 +29,13 @@ Imports:
     tidyselect,
     utils
 Suggests:
+    countrycode,
     knitr,
     officer,
     pkgdown,
     rmarkdown,
     testthat (>= 3.0.0),
+    WDI,
     xml2
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)

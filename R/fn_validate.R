@@ -616,6 +616,157 @@ validate_point_in_ci_lgl <- function(
   ok_lo & ok_hi
 }
 
+#' Validate Scaled Confidence Interval Bounds
+#'
+#' Checks cost-effectiveness, incremental cost, and incremental outcome
+#' confidence intervals for inverted bounds or point estimates falling outside
+#' numeric bounds (reusing `validate_point_in_ci_lgl()`).
+#'
+#' @param master_ci_tb Tibble of Stage 4 harmonised records
+#'   (`pipe_res$stage4_ls$master_ci_tb`).
+#' @param tol_abs_dbl Numeric scalar; absolute tolerance passed to
+#'   `validate_point_in_ci_lgl()` and inverted-bound checks. Default `1e-4`.
+#' @param tol_rel_dbl Numeric scalar; relative tolerance passed to
+#'   `validate_point_in_ci_lgl()` and inverted-bound checks. Default `0.01`.
+#'
+#' @return A tibble of flagged rows across available domains (`"CE"`, `"Cost"`,
+#'   `"Outcome"`), with `Issue` indicating `"Point_Outside_CI"` and/or
+#'   `"Inverted_CI"`. Returns an empty tibble if no issues are found or required
+#'   columns are absent.
+#' @export
+validate_scaled_ci_bounds <- function(
+    master_ci_tb,
+    tol_abs_dbl = 1e-4,
+    tol_rel_dbl = 0.01
+) {
+  if (is.null(master_ci_tb) || !is.data.frame(master_ci_tb) || nrow(master_ci_tb) == 0L) {
+    return(tibble::tibble())
+  }
+
+  specs_ls <- list(
+    CE = list(
+      pt     = "Cost_Effectiveness_Value",
+      lo     = "CE_CI_Lower",
+      hi     = "CE_CI_Upper",
+      lo_st  = "CE_CI_Lower_Status",
+      hi_st  = "CE_CI_Upper_Status",
+      pt_src = "CE_Point_Source",
+      ci_src = "CE_CI_Source",
+      lo_pre = "CE_CI_Lower_Pre_Conversion",
+      hi_pre = "CE_CI_Upper_Pre_Conversion"
+    ),
+    Cost = list(
+      pt     = "Incremental_Cost",
+      lo     = "Cost_CI_Lower",
+      hi     = "Cost_CI_Upper",
+      lo_st  = "Cost_CI_Lower_Status",
+      hi_st  = "Cost_CI_Upper_Status",
+      pt_src = "Cost_Point_Source",
+      ci_src = "Cost_CI_Source",
+      lo_pre = "Cost_CI_Lower_Pre_Conversion",
+      hi_pre = "Cost_CI_Upper_Pre_Conversion"
+    ),
+    Outcome = list(
+      pt     = "Incremental_Outcome",
+      lo     = "Outcome_CI_Lower",
+      hi     = "Outcome_CI_Upper",
+      lo_st  = "Outcome_CI_Lower_Status",
+      hi_st  = "Outcome_CI_Upper_Status",
+      pt_src = "Outcome_Point_Source",
+      ci_src = "Outcome_CI_Source",
+      lo_pre = NA_character_,
+      hi_pre = NA_character_
+    )
+  )
+
+  get_num_fn <- function(df, col_nm) {
+    if (!is.na(col_nm) && col_nm %in% names(df)) {
+      suppressWarnings(as.numeric(df[[col_nm]]))
+    } else {
+      rep(NA_real_, nrow(df))
+    }
+  }
+  get_chr_fn <- function(df, col_nm) {
+    if (!is.na(col_nm) && col_nm %in% names(df)) {
+      as.character(df[[col_nm]])
+    } else {
+      rep(NA_character_, nrow(df))
+    }
+  }
+
+  out_ls <- lapply(names(specs_ls), function(dom_nm) {
+    sp <- specs_ls[[dom_nm]]
+    req_chr <- c(sp[["pt"]], sp[["lo"]], sp[["hi"]], sp[["lo_st"]], sp[["hi_st"]])
+    if (!all(req_chr %in% names(master_ci_tb))) {
+      return(NULL)
+    }
+
+    pt_num <- get_num_fn(master_ci_tb, sp[["pt"]])
+    lo_num <- get_num_fn(master_ci_tb, sp[["lo"]])
+    hi_num <- get_num_fn(master_ci_tb, sp[["hi"]])
+    lo_st  <- get_chr_fn(master_ci_tb, sp[["lo_st"]])
+    hi_st  <- get_chr_fn(master_ci_tb, sp[["hi_st"]])
+
+    in_ci_lgl <- validate_point_in_ci_lgl(
+      pt_num      = pt_num,
+      lo_num      = lo_num,
+      hi_num      = hi_num,
+      lo_st       = lo_st,
+      hi_st       = hi_st,
+      tol_abs_dbl = tol_abs_dbl,
+      tol_rel_dbl = tol_rel_dbl
+    )
+    out_pt_lgl <- !dplyr::coalesce(in_ci_lgl, TRUE)
+
+    bound_tol <- pmax(tol_abs_dbl, tol_rel_dbl * pmax(abs(lo_num), abs(hi_num)))
+    inv_lgl <- dplyr::coalesce(lo_st, "") == "Numeric" &
+      dplyr::coalesce(hi_st, "") == "Numeric" &
+      !is.na(lo_num) & !is.na(hi_num) &
+      (lo_num > hi_num + bound_tol)
+
+    flag_idx <- which(out_pt_lgl | inv_lgl)
+    if (length(flag_idx) == 0L) {
+      return(NULL)
+    }
+
+    issue_chr <- ifelse(
+      out_pt_lgl[flag_idx] & inv_lgl[flag_idx],
+      "Point_Outside_CI; Inverted_CI",
+      ifelse(out_pt_lgl[flag_idx], "Point_Outside_CI", "Inverted_CI")
+    )
+
+    base_tb <- master_ci_tb[flag_idx, , drop = FALSE] %>%
+      dplyr::select(dplyr::any_of(c(
+        "Paper_id", "Final_Intervention", "Perspective", "Statistic_Type"
+      )))
+
+    detail_tb <- tibble::tibble(
+      Domain                  = dom_nm,
+      Issue                   = issue_chr,
+      Point_Value             = pt_num[flag_idx],
+      CI_Lower                = lo_num[flag_idx],
+      CI_Upper                = hi_num[flag_idx],
+      CI_Lower_Status         = lo_st[flag_idx],
+      CI_Upper_Status         = hi_st[flag_idx],
+      Point_Source            = get_chr_fn(master_ci_tb, sp[["pt_src"]])[flag_idx],
+      CI_Source               = get_chr_fn(master_ci_tb, sp[["ci_src"]])[flag_idx],
+      CI_Lower_Pre_Conversion = get_num_fn(master_ci_tb, sp[["lo_pre"]])[flag_idx],
+      CI_Upper_Pre_Conversion = get_num_fn(master_ci_tb, sp[["hi_pre"]])[flag_idx]
+    )
+
+    qa_tb <- master_ci_tb[flag_idx, , drop = FALSE] %>%
+      dplyr::select(dplyr::any_of("QA_Flags"))
+
+    dplyr::bind_cols(base_tb, detail_tb, qa_tb)
+  })
+
+  out_ls <- Filter(Negate(is.null), out_ls)
+  if (length(out_ls) == 0L) {
+    return(tibble::tibble())
+  }
+  dplyr::bind_rows(out_ls)
+}
+
 #' Tokenize Text Into Meaningful Alpha/Numeric Comparison Terms
 #'
 #' @param text_1L Scalar character string to tokenize.
