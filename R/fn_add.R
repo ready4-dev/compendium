@@ -14,6 +14,9 @@
 #'   net monetary benefit and international checks (default `96000`).
 #' @param prob_cut_1L_dbl Minimum probability threshold for cost-effectiveness
 #'   classification (default `0.60`).
+#' @param intl_gt_high_not_ce_1L_lgl Logical - classify all international
+#'   results as not cost-effective when point estimate exceeds
+#'   `t_high_aud_1L_dbl` (regardless of uncertainty bounds).
 #'
 #' @return `data_tb` with `CE_Classification` and `CE_Needs_Escalation_lgl`
 #'   columns appended.
@@ -23,7 +26,8 @@ add_ce_classifications <- function(
     t_low_aud_1L_dbl  = 64000,
     t_high_aud_1L_dbl = 96000,
     wtp_aud_1L_dbl    = 96000,
-    prob_cut_1L_dbl   = 0.60
+    prob_cut_1L_dbl   = 0.60,
+    intl_gt_high_not_ce_1L_lgl = TRUE
 ) {
   stopifnot(is.data.frame(data_tb))
 
@@ -102,7 +106,8 @@ add_ce_classifications <- function(
     t_low_aud_1L_dbl  = t_low_aud_1L_dbl,
     t_high_aud_1L_dbl = t_high_aud_1L_dbl,
     wtp_aud_1L_dbl    = wtp_aud_1L_dbl,
-    prob_cut_1L_dbl   = prob_cut_1L_dbl
+    prob_cut_1L_dbl   = prob_cut_1L_dbl,
+    intl_gt_high_not_ce_1L_lgl = intl_gt_high_not_ce_1L_lgl
   )
 
   data_tb %>%

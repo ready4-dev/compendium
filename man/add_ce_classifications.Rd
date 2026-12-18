@@ -9,7 +9,8 @@ add_ce_classifications(
   t_low_aud_1L_dbl = 64000,
   t_high_aud_1L_dbl = 96000,
   wtp_aud_1L_dbl = 96000,
-  prob_cut_1L_dbl = 0.6
+  prob_cut_1L_dbl = 0.6,
+  intl_gt_high_not_ce_1L_lgl = TRUE
 )
 }
 \arguments{
@@ -26,6 +27,10 @@ net monetary benefit and international checks (default \code{96000}).}
 
 \item{prob_cut_1L_dbl}{Minimum probability threshold for cost-effectiveness
 classification (default \code{0.60}).}
+
+\item{intl_gt_high_not_ce_1L_lgl}{Logical - classify all international
+results as not cost-effective when point estimate exceeds
+\code{t_high_aud_1L_dbl} (regardless of uncertainty bounds).}
 }
 \value{
 \code{data_tb} with \code{CE_Classification} and \code{CE_Needs_Escalation_lgl}

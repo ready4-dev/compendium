@@ -6291,6 +6291,9 @@ make_scaled_numeric_values <- function(
 #' @param t_low_aud_1L_dbl Numeric scalar lower willingness-to-pay threshold in AUD (e.g., 28,000 AUD/QALY).
 #' @param t_high_aud_1L_dbl Numeric scalar upper willingness-to-pay threshold in AUD (e.g., 50,000 AUD/QALY).
 #' @param prob_cut_1L_dbl Numeric scalar probability threshold used to classify probabilistic cost-effectiveness.
+#' @param intl_gt_high_not_ce_1L_lgl Logical - classify all international
+#'   results as not cost-effective when point estimate exceeds
+#'   `t_high_aud_1L_dbl` (regardless of uncertainty bounds).
 #'
 #' @return Character vector of Section A classifications (`NA` where deferred to later sections).
 #' @export
@@ -6298,11 +6301,12 @@ make_sec_a_ce_chr <- function(
     work_tb,
     t_low_aud_1L_dbl  = 64000,
     t_high_aud_1L_dbl = 96000,
-    prob_cut_1L_dbl   = 0.60
+    prob_cut_1L_dbl   = 0.60,
+    intl_gt_high_not_ce_1L_lgl = intl_gt_high_not_ce_1L_lgl
 ) {
   wtp_ref_dbl  <- dplyr::coalesce(work_tb$.study_wtp_aud_dbl, work_tb$.ce_val_dbl)
   prob_wtp_dbl <- get_vec_typed(work_tb, ".prob_wtp_dbl", "numeric")
-
+  is_intl_lgl <- dplyr::coalesce(work_tb$.is_intl_lgl, FALSE)
   # CEAC monotonicity guards (NA CE_Prob_WTP preserves legacy behaviour):
   #   p >= cut at WTP <= T  =>  p >= cut at T
   #   p <  cut at WTP >= T  =>  p <  cut at T
@@ -6366,10 +6370,13 @@ make_sec_a_ce_chr <- function(
         TRUE ~ "Uncertain"
       ),
 
+    # Above A$96,000 branch (SW-quadrant branch sits above this, so SW rows remain unaffected)
     work_tb$.stat_chr == "ICER" & !is.na(wtp_ref_dbl) & wtp_ref_dbl > t_high_aud_1L_dbl ~
       dplyr::case_when(
-        work_tb$.has_ce_ci_lgl & work_tb$.ce_lo_dbl > t_high_aud_1L_dbl ~ "Not CE",
+        is_intl_lgl & intl_gt_high_not_ce_1L_lgl ~ "Not CE",
         prob_high_lt_lgl ~ "Not CE",
+        prob_high_ge_lgl ~ "Uncertain",
+        work_tb$.has_ce_ci_lgl & work_tb$.ce_lo_dbl > t_high_aud_1L_dbl ~ "Not CE",
         (!(prob_high_ge_lgl | prob_high_lt_lgl) & !work_tb$.has_ce_ci_lgl) ~ "Not CE",
         TRUE ~ "Uncertain"
       ),
