@@ -17,3 +17,4 @@ Tibble containing only retained rows (with \code{.keep_ee_lgl} dropped).
 \description{
 Remove rows excluded by per-comparison EE-type exclusivity
 }
+\keyword{internal}

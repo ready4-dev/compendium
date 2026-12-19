@@ -32,10 +32,12 @@ Suggests:
     countrycode,
     knitr,
     officer,
+    openxlsx,
     pkgdown,
     rmarkdown,
     testthat (>= 3.0.0),
     WDI,
+    writexl,
     xml2
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
