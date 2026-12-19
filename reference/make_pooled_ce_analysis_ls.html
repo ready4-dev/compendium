@@ -46,7 +46,8 @@
     <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">make_pooled_ce_analysis_ls</span><span class="op">(</span></span>
 <span>  <span class="va">ingested_ls</span>,</span>
 <span>  <span class="va">cohort_ce_ls</span>,</span>
-<span>  export_outputs_1L_lgl <span class="op">=</span> <span class="cn">TRUE</span></span>
+<span>  export_outputs_1L_lgl <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  intl_dedup_ls <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -64,6 +65,14 @@
 
 <dt id="arg-export-outputs-l-lgl">export_outputs_1L_lgl<a class="anchor" aria-label="anchor" href="#arg-export-outputs-l-lgl"></a></dt>
 <dd><p>Logical scalar; whether to write pooled analysis tables and workbooks to disk.</p></dd>
+
+
+<dt id="arg-intl-dedup-ls">intl_dedup_ls<a class="anchor" aria-label="anchor" href="#arg-intl-dedup-ls"></a></dt>
+<dd><p>Optional named list of arguments forwarded to
+<code><a href="update_to_filter_intl.html">update_to_filter_intl()</a></code> (for example, <code>perspective_priority_chr</code>,
+<code>outcome_priority_chr</code>, <code>dedup_order_1L_chr</code>,
+<code>suppress_unknown_ce_1L_lgl</code>). <code>NULL</code> uses <code><a href="update_to_filter_intl.html">update_to_filter_intl()</a></code>
+defaults.</p></dd>
 
 </dl></div>
     <div class="section level2">

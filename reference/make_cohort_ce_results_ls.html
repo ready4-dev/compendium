@@ -49,11 +49,23 @@
 <span>  export_html_1L_lgl <span class="op">=</span> <span class="op">(</span><span class="va">cohort_1L_chr</span> <span class="op">==</span> <span class="st">"Australia"</span><span class="op">)</span>,</span>
 <span>  grain_cols_chr <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  perspective_priority_chr <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"Healthcare"</span>, <span class="st">"Payer"</span>, <span class="st">"Societal"</span><span class="op">)</span>,</span>
-<span>  exclude_interventions_chr <span class="op">=</span> <span class="kw">if</span> <span class="op">(</span><span class="va">cohort_1L_chr</span> <span class="op">==</span> <span class="st">"Australia"</span><span class="op">)</span> <span class="st">"Neuromodulation"</span> <span class="kw">else</span></span>
-<span>    <span class="fu"><a href="https://rdrr.io/r/base/character.html" class="external-link">character</a></span><span class="op">(</span><span class="fl">0</span><span class="op">)</span>,</span>
+<span>  exclude_interventions_chr <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/character.html" class="external-link">character</a></span><span class="op">(</span><span class="fl">0</span><span class="op">)</span>,</span>
+<span>  exclude_neuromod_1L_lgl <span class="op">=</span> <span class="cn">FALSE</span>,</span>
+<span>  exclude_med_proc_1L_lgl <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>  exclude_qa_pattern_1L_chr <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  exclude_conv_statuses_chr <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  include_reviewer_ce_1L_lgl <span class="op">=</span> <span class="cn">TRUE</span>,</span>
-<span>  reviewer_ce_cols_chr <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"CE_Code_Raw"</span>, <span class="st">"CE_Effective_Raw"</span><span class="op">)</span></span>
+<span>  reviewer_ce_cols_chr <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"CE_Code_Raw"</span>, <span class="st">"CE_Effective_Raw"</span><span class="op">)</span>,</span>
+<span>  allow_ce_only_lgl <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  ee_exclusive_chr <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  ee_priority_chr <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"CUA"</span>, <span class="st">"CBA"</span>, <span class="st">"CEA"</span><span class="op">)</span>,</span>
+<span>  treat_nb_as_cba_1L_lgl <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  inherit_dom_cua_1L_chr <span class="op">=</span> <span class="st">"paper"</span>,</span>
+<span>  dedup_within_cba_1L_lgl <span class="op">=</span> <span class="cn">FALSE</span>,</span>
+<span>  aus_summary_file_1L_chr <span class="op">=</span> <span class="st">"Consolidated DE_QA_AUS_30102026.xlsx"</span>,</span>
+<span>  aus_summary_sheet_1L_chr <span class="op">=</span> <span class="st">"Sum Tab Interv Reclass"</span>,</span>
+<span>  aus_extended_file_1L_chr <span class="op">=</span> <span class="st">"DE_extended_TEMP_realigned.rds"</span>,</span>
+<span>  aus_extended_sheet_1L_chr <span class="op">=</span> <span class="cn">NA_character_</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -82,11 +94,34 @@
 
 
 <dt id="arg-exclude-interventions-chr">exclude_interventions_chr<a class="anchor" aria-label="anchor" href="#arg-exclude-interventions-chr"></a></dt>
-<dd><p>Intervention categories to drop from the dataset.</p></dd>
+<dd><p>Character vector of intervention labels or
+prefixes to exclude, or <code>NULL</code> / <code>character(0)</code> to exclude none. Defaults
+to <code>character(0)</code> (no interventions excluded by default).</p></dd>
+
+
+<dt id="arg-exclude-neuromod-l-lgl">exclude_neuromod_1L_lgl<a class="anchor" aria-label="anchor" href="#arg-exclude-neuromod-l-lgl"></a></dt>
+<dd><p>Logical scalar; if <code>TRUE</code>, excludes
+neuromodulation arms (matching regex terms across <code>Final_Intervention</code> and
+<code>Class_SPT_Code</code>, plus International <code>Intervention_Description_Code == "Neuromodulation"</code>). Defaults to <code>FALSE</code>.</p></dd>
+
+
+<dt id="arg-exclude-med-proc-l-lgl">exclude_med_proc_1L_lgl<a class="anchor" aria-label="anchor" href="#arg-exclude-med-proc-l-lgl"></a></dt>
+<dd><p>Logical scalar; if <code>TRUE</code>, excludes sole
+<code>"Medications and procedures (out of scope)"</code> rows, strips that label from
+multi-category <code>Class_PF_Category</code> strings, and excludes pharmacotherapy
+arms (<code>pharmacotherapy</code>, <code>sertraline</code>, <code>esketamine</code>, <code>ketamine</code>). Defaults
+to <code>FALSE</code>.</p></dd>
 
 
 <dt id="arg-exclude-qa-pattern-l-chr">exclude_qa_pattern_1L_chr<a class="anchor" aria-label="anchor" href="#arg-exclude-qa-pattern-l-chr"></a></dt>
 <dd><p>Pattern defining QA flags that trigger record exclusions.</p></dd>
+
+
+<dt id="arg-exclude-conv-statuses-chr">exclude_conv_statuses_chr<a class="anchor" aria-label="anchor" href="#arg-exclude-conv-statuses-chr"></a></dt>
+<dd><p>Character vector of <code>conversion_audit_tb</code>
+<code>Audit_Status</code> values triggering record exclusions, or <code>NULL</code> (default) to
+use the pipeline default (<code>c("Implausible_Conversion", "Minor_Source_Diff")</code>).
+Pass <code>character(0)</code> to disable conversion-audit exclusions.</p></dd>
 
 
 <dt id="arg-include-reviewer-ce-l-lgl">include_reviewer_ce_1L_lgl<a class="anchor" aria-label="anchor" href="#arg-include-reviewer-ce-l-lgl"></a></dt>
@@ -96,10 +131,70 @@
 <dt id="arg-reviewer-ce-cols-chr">reviewer_ce_cols_chr<a class="anchor" aria-label="anchor" href="#arg-reviewer-ce-cols-chr"></a></dt>
 <dd><p>Character vector specifying the columns that define reviewer assessments of cost-effectiveness.</p></dd>
 
+
+<dt id="arg-allow-ce-only-lgl">allow_ce_only_lgl<a class="anchor" aria-label="anchor" href="#arg-allow-ce-only-lgl"></a></dt>
+<dd><p>Logical scalar; if <code>TRUE</code> (default), retains rows
+with any cost-effectiveness value, status, or reviewer code even when
+incremental cost/outcome fields are missing. If <code>FALSE</code>, restricts to rows
+with a complete cost-outcome-CE trio or <code>Dominant</code>/<code>Dominated</code> status.</p></dd>
+
+
+<dt id="arg-ee-exclusive-chr">ee_exclusive_chr<a class="anchor" aria-label="anchor" href="#arg-ee-exclusive-chr"></a></dt>
+<dd><p>Character vector of row-level economic evaluation (EE)
+types where at most one type may remain per comparison (e.g.,
+<code>c("CUA", "CBA")</code>), or <code>NULL</code> (default) to skip EE-type deduplication.
+Evaluated via <code><a href="make_ee_type_filter_ls.html">make_ee_type_filter_ls()</a></code>.</p></dd>
+
+
+<dt id="arg-ee-priority-chr">ee_priority_chr<a class="anchor" aria-label="anchor" href="#arg-ee-priority-chr"></a></dt>
+<dd><p>Character vector ranking preferred EE types when
+multiple entries from <code>ee_exclusive_chr</code> appear in the same comparison
+(default <code>c("CUA", "CBA", "CEA")</code>).</p></dd>
+
+
+<dt id="arg-treat-nb-as-cba-l-lgl">treat_nb_as_cba_1L_lgl<a class="anchor" aria-label="anchor" href="#arg-treat-nb-as-cba-l-lgl"></a></dt>
+<dd><p>Logical scalar; if <code>TRUE</code> (default), maps
+net-benefit rows (<code>INMB</code>/<code>NMB</code>, detailed type <code>"NB"</code>) to <code>"CBA"</code> when
+evaluating <code>ee_exclusive_chr</code>.</p></dd>
+
+
+<dt id="arg-inherit-dom-cua-l-chr">inherit_dom_cua_1L_chr<a class="anchor" aria-label="anchor" href="#arg-inherit-dom-cua-l-chr"></a></dt>
+<dd><p>Character scalar specifying the scope
+(<code>"paper"</code>, <code>"summary_row"</code>, or <code>"none"</code>; default <code>"paper"</code>) over which unlabelled
+<code>Dominant</code>/<code>Dominated</code> ICER rows (<code>"ICER_Unk"</code>) inherit <code>"CUA"</code> when a
+<code>CUA</code> row is present.</p></dd>
+
+
+<dt id="arg-dedup-within-cba-l-lgl">dedup_within_cba_1L_lgl<a class="anchor" aria-label="anchor" href="#arg-dedup-within-cba-l-lgl"></a></dt>
+<dd><p>Logical scalar; if <code>TRUE</code>, retains only the
+highest-priority statistic type among surviving <code>CBA</code>/<code>NB</code> rows per
+comparison using <code><a href="add_ee_type_cols.html">add_ee_type_cols()</a></code>'s default <code>cba_stat_priority_chr</code>
+(<code>c("INMB", "NMB", "BCR", "ROI")</code>). Default is <code>FALSE</code>.</p></dd>
+
+
+<dt id="arg-aus-summary-file-l-chr">aus_summary_file_1L_chr<a class="anchor" aria-label="anchor" href="#arg-aus-summary-file-l-chr"></a></dt>
+<dd><p>Name of file with Australian summary input data.</p></dd>
+
+
+<dt id="arg-aus-summary-sheet-l-chr">aus_summary_sheet_1L_chr<a class="anchor" aria-label="anchor" href="#arg-aus-summary-sheet-l-chr"></a></dt>
+<dd><p>Name of sheet (if any) of excel workbook containing Australian summary input data.</p></dd>
+
+
+<dt id="arg-aus-extended-file-l-chr">aus_extended_file_1L_chr<a class="anchor" aria-label="anchor" href="#arg-aus-extended-file-l-chr"></a></dt>
+<dd><p>Name of file with Australian extended input data.</p></dd>
+
+
+<dt id="arg-aus-extended-sheet-l-chr">aus_extended_sheet_1L_chr<a class="anchor" aria-label="anchor" href="#arg-aus-extended-sheet-l-chr"></a></dt>
+<dd><p>Name of sheet (if any) of excel workbook containing Australian extended input data.</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>Named list containing cleaned data, classified comparisons, and summary tables for the cohort.</p>
+    <p>Named list containing <code>cfg_ls</code>, <code>pipe_ls</code>, <code>clean_tb</code>,
+<code>classified_tb</code>, <code>summary_tb</code>, <code>html_path_1L</code>, <code>qa_audit_ls</code>
+(International only; otherwise <code>NULL</code>), and <code>ee_dropped_tb</code> (tibble of
+rows removed by <code><a href="make_ee_type_filter_ls.html">make_ee_type_filter_ls()</a></code>, or <code>NULL</code> when
+<code>ee_exclusive_chr</code> is <code>NULL</code>).</p>
     </div>
 
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

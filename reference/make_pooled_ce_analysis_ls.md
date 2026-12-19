@@ -9,7 +9,8 @@ tables, and optionally exports report workbooks.
 make_pooled_ce_analysis_ls(
   ingested_ls,
   cohort_ce_ls,
-  export_outputs_1L_lgl = TRUE
+  export_outputs_1L_lgl = TRUE,
+  intl_dedup_ls = NULL
 )
 ```
 
@@ -29,6 +30,15 @@ make_pooled_ce_analysis_ls(
 
   Logical scalar; whether to write pooled analysis tables and workbooks
   to disk.
+
+- intl_dedup_ls:
+
+  Optional named list of arguments forwarded to
+  [`update_to_filter_intl()`](https://ready4-dev.github.io/compendium/reference/update_to_filter_intl.md)
+  (for example, `perspective_priority_chr`, `outcome_priority_chr`,
+  `dedup_order_1L_chr`, `suppress_unknown_ce_1L_lgl`). `NULL` uses
+  [`update_to_filter_intl()`](https://ready4-dev.github.io/compendium/reference/update_to_filter_intl.md)
+  defaults.
 
 ## Value
 

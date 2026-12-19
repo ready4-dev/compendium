@@ -1,7 +1,7 @@
 # Normalize Multi-Line or Numbered Reviewer Cost-Effectiveness Labels
 
-Parses raw reviewer CE judgment strings—including multi-arm
-`(1) ... (2) ...` annotations—into canonical labels (`"CE"`,
+Parses raw reviewer CE judgment strings-including multi-arm
+`(1) ... (2) ...` annotations-into canonical labels (`"CE"`,
 `"Marginally CE"`, `"Not CE"`, `"Uncertain"`).
 
 ## Usage

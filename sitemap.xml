@@ -5,7 +5,9 @@
 <url><loc>https://ready4-dev.github.io/compendium/index.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/news/index.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/add_ce_classifications.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/add_ee_type_cols.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/add_effectiveness_to_menu_tb.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/add_horizon_prob.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/add_intervention_descriptions_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/add_nominations_to_menu_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/add_prefix_text.html</loc></url>
@@ -16,6 +18,7 @@
 <url><loc>https://ready4-dev.github.io/compendium/reference/get_canonical_country_curr_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/get_canonical_currency_chr.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/get_ce_bounds_from_extended_tb.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/get_ce_probability.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/get_ce_results_from_extended_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/get_chr_or_na.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/get_ci_crosses_zero.html</loc></url>
@@ -69,6 +72,7 @@
 <url><loc>https://ready4-dev.github.io/compendium/reference/get_without_horizon_suffix.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/index.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_active_menu_codebook_tb.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/make_algo_reviewer_diff_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_all_pf_summaries_ls.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_alpha_footnote_labels_chr.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_ce_classification_summary_tb.html</loc></url>
@@ -79,8 +83,10 @@
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_clean_inter_txt.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_cohort_ce_results_ls.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_cohort_comparison_base_tb.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/make_data_qa_flags_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_eag_menu_bundle_ls.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_eag_pipeline_paths_ls.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/make_ee_type_filter_ls.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_effectiveness_dist_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_export_catalogue_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_extracted_vs_source_tb.html</loc></url>
@@ -95,6 +101,7 @@
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_he_qa_audit_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_hq_divergence_pf_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_inflation_audit_ls.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/make_input_lineage_diff_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_intervention_menu_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_intl_qa_audit_ls.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_joined_catalogue_tb.html</loc></url>
@@ -104,9 +111,11 @@
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_new_data_diagnostics_ls.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_nominations_dist_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_non_aus_intl_tb.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/make_override_audit_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_paper_conversion_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_paper_metadata_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_pf_summary_level_tb.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/make_policy_grid_ls.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_pooled_ce_analysis_ls.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_ppp_cpi_harmonised_ls.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_reporting_master_tb.html</loc></url>
@@ -122,6 +131,7 @@
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_stage1_master_ls.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_stage1_ontology_ls.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_stage1_triage_ls.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/make_stage_attrition_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_study_meta_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_styled_9col_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_styled_catalogue_dt.html</loc></url>
@@ -133,12 +143,14 @@
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_visual_compare_dt.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_visual_compare_tb.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/make_warning_flagged_candidates_tb.html</loc></url>
-<url><loc>https://ready4-dev.github.io/compendium/reference/op-null-default.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/pipe.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/print_ee_type_audit.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/print_paper.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/read_eag_inputs_ls.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/remove_excluded_ee_rows.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/transform_aus_inter_descriptions.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/transform_cost_outcome_uncertainty_bounds.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/transform_horizon_key_chr.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/transform_master_uncertainty_bounds.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/transform_master_with_ext_cost_outcome_ci.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/transform_reviewer_ce.html</loc></url>
@@ -162,6 +174,7 @@
 <url><loc>https://ready4-dev.github.io/compendium/reference/transform_to_expand_unnumbered_perspectives.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/transform_to_extract_categorical_results.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/transform_to_extract_ce_perspective.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/transform_to_extract_ce_probability.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/transform_to_extract_ci_text.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/transform_to_extract_ci_values.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/transform_to_extract_costs.html</loc></url>
@@ -211,6 +224,7 @@
 <url><loc>https://ready4-dev.github.io/compendium/reference/validate_non_target_currency.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/validate_pipeline_regression.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/validate_point_in_ci_lgl.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/validate_scaled_ci_bounds.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/validate_tokenize_comparison_text.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/write_ce_9col_html_report.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/write_ce_classified_out.html</loc></url>
@@ -221,6 +235,7 @@
 <url><loc>https://ready4-dev.github.io/compendium/reference/write_rds_bundle.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/write_selfcontained_html.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/write_styled_catalogue_dt.html</loc></url>
+<url><loc>https://ready4-dev.github.io/compendium/reference/write_validation_workbook.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/write_vc_pipeline_outputs.html</loc></url>
 <url><loc>https://ready4-dev.github.io/compendium/reference/write_visual_compare_html.html</loc></url>
 </urlset>

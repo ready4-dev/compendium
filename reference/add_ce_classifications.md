@@ -16,7 +16,8 @@ add_ce_classifications(
   t_low_aud_1L_dbl = 64000,
   t_high_aud_1L_dbl = 96000,
   wtp_aud_1L_dbl = 96000,
-  prob_cut_1L_dbl = 0.6
+  prob_cut_1L_dbl = 0.6,
+  intl_gt_high_not_ce_1L_lgl = TRUE
 )
 ```
 
@@ -43,6 +44,12 @@ add_ce_classifications(
 
   Minimum probability threshold for cost-effectiveness classification
   (default `0.60`).
+
+- intl_gt_high_not_ce_1L_lgl:
+
+  Logical - classify all international results as not cost-effective
+  when point estimate exceeds `t_high_aud_1L_dbl` (regardless of
+  uncertainty bounds).
 
 ## Value
 

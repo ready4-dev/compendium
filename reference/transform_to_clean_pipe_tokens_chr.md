@@ -1,7 +1,7 @@
 # Deduplicate and Normalize Pipe-Delimited Token Strings
 
 Splits strings on `"|"`, squishes whitespace, removes placeholder/empty
-tokens (`"NA"`, `"NONE"`, `"TBD"`, `"—"`, `"-"`), and rejoins unique
+tokens (`"NA"`, `"NONE"`, `"TBD"`, `"-"`, `"-"`), and rejoins unique
 tokens with `" | "`.
 
 ## Usage

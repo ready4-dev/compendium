@@ -22,7 +22,10 @@ make_vc_pipeline_config_ls(
   wtp_aud_1L_dbl = 96000,
   prob_cut_1L_dbl = 0.6,
   html_file_name_1L_chr = "value_catalogue_9col_classified.html",
-  export_prefix_1L_chr = "value_catalogue_classified"
+  export_prefix_1L_chr = "value_catalogue_classified",
+  allow_ce_only_lgl = TRUE,
+  exclude_neuromod_1L_lgl = FALSE,
+  exclude_med_proc_1L_lgl = FALSE
 )
 ```
 
@@ -100,6 +103,27 @@ make_vc_pipeline_config_ls(
 
   Scalar character filename prefix used when exporting visual-comparison
   tables.
+
+- allow_ce_only_lgl:
+
+  Logical scalar; if `TRUE` (default), retains rows
+
+- exclude_neuromod_1L_lgl:
+
+  Logical scalar; if `TRUE`, records that neuromodulation arms are
+  excluded by
+  [`make_cohort_ce_results_ls()`](https://ready4-dev.github.io/compendium/reference/make_cohort_ce_results_ls.md).
+  Defaults to `FALSE`.
+
+- exclude_med_proc_1L_lgl:
+
+  Logical scalar; if `TRUE`, records that pharmacotherapy and
+  `"Medications and procedures (out of scope)"` rows are excluded by
+  [`make_cohort_ce_results_ls()`](https://ready4-dev.github.io/compendium/reference/make_cohort_ce_results_ls.md).
+  Defaults to `FALSE`. with any cost-effectiveness value, status, or
+  reviewer code even when incremental cost/outcome fields are missing.
+  If `FALSE`, restricts to rows with a complete cost-outcome-CE trio or
+  `Dominant`/`Dominated` status.
 
 ## Value
 

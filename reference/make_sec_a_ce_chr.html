@@ -47,7 +47,8 @@
 <span>  <span class="va">work_tb</span>,</span>
 <span>  t_low_aud_1L_dbl <span class="op">=</span> <span class="fl">64000</span>,</span>
 <span>  t_high_aud_1L_dbl <span class="op">=</span> <span class="fl">96000</span>,</span>
-<span>  prob_cut_1L_dbl <span class="op">=</span> <span class="fl">0.6</span></span>
+<span>  prob_cut_1L_dbl <span class="op">=</span> <span class="fl">0.6</span>,</span>
+<span>  intl_gt_high_not_ce_1L_lgl <span class="op">=</span> <span class="va">intl_gt_high_not_ce_1L_lgl</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -69,6 +70,12 @@
 
 <dt id="arg-prob-cut-l-dbl">prob_cut_1L_dbl<a class="anchor" aria-label="anchor" href="#arg-prob-cut-l-dbl"></a></dt>
 <dd><p>Numeric scalar probability threshold used to classify probabilistic cost-effectiveness.</p></dd>
+
+
+<dt id="arg-intl-gt-high-not-ce-l-lgl">intl_gt_high_not_ce_1L_lgl<a class="anchor" aria-label="anchor" href="#arg-intl-gt-high-not-ce-l-lgl"></a></dt>
+<dd><p>Logical - classify all international
+results as not cost-effective when point estimate exceeds
+<code>t_high_aud_1L_dbl</code> (regardless of uncertainty bounds).</p></dd>
 
 </dl></div>
     <div class="section level2">

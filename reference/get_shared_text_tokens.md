@@ -2,7 +2,7 @@
 
 Lowercases strings, splits on non-alphanumeric characters, and strips
 empty tokens, specified stopwords, and single-digit tokens
-(`"1"`–`"9"`).
+(`"1"`-`"9"`).
 
 ## Usage
 

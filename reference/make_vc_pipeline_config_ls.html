@@ -59,7 +59,10 @@
 <span>  wtp_aud_1L_dbl <span class="op">=</span> <span class="fl">96000</span>,</span>
 <span>  prob_cut_1L_dbl <span class="op">=</span> <span class="fl">0.6</span>,</span>
 <span>  html_file_name_1L_chr <span class="op">=</span> <span class="st">"value_catalogue_9col_classified.html"</span>,</span>
-<span>  export_prefix_1L_chr <span class="op">=</span> <span class="st">"value_catalogue_classified"</span></span>
+<span>  export_prefix_1L_chr <span class="op">=</span> <span class="st">"value_catalogue_classified"</span>,</span>
+<span>  allow_ce_only_lgl <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  exclude_neuromod_1L_lgl <span class="op">=</span> <span class="cn">FALSE</span>,</span>
+<span>  exclude_med_proc_1L_lgl <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -129,6 +132,25 @@
 
 <dt id="arg-export-prefix-l-chr">export_prefix_1L_chr<a class="anchor" aria-label="anchor" href="#arg-export-prefix-l-chr"></a></dt>
 <dd><p>Scalar character filename prefix used when exporting visual-comparison tables.</p></dd>
+
+
+<dt id="arg-allow-ce-only-lgl">allow_ce_only_lgl<a class="anchor" aria-label="anchor" href="#arg-allow-ce-only-lgl"></a></dt>
+<dd><p>Logical scalar; if <code>TRUE</code> (default), retains rows</p></dd>
+
+
+<dt id="arg-exclude-neuromod-l-lgl">exclude_neuromod_1L_lgl<a class="anchor" aria-label="anchor" href="#arg-exclude-neuromod-l-lgl"></a></dt>
+<dd><p>Logical scalar; if <code>TRUE</code>, records that
+neuromodulation arms are excluded by <code><a href="make_cohort_ce_results_ls.html">make_cohort_ce_results_ls()</a></code>.
+Defaults to <code>FALSE</code>.</p></dd>
+
+
+<dt id="arg-exclude-med-proc-l-lgl">exclude_med_proc_1L_lgl<a class="anchor" aria-label="anchor" href="#arg-exclude-med-proc-l-lgl"></a></dt>
+<dd><p>Logical scalar; if <code>TRUE</code>, records that
+pharmacotherapy and <code>"Medications and procedures (out of scope)"</code> rows
+are excluded by <code><a href="make_cohort_ce_results_ls.html">make_cohort_ce_results_ls()</a></code>. Defaults to <code>FALSE</code>.
+with any cost-effectiveness value, status, or reviewer code even when
+incremental cost/outcome fields are missing. If <code>FALSE</code>, restricts to rows
+with a complete cost-outcome-CE trio or <code>Dominant</code>/<code>Dominated</code> status.</p></dd>
 
 </dl></div>
     <div class="section level2">

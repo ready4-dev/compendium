@@ -8,6 +8,9 @@ columns.
 - [`add_ce_classifications()`](https://ready4-dev.github.io/compendium/reference/add_ce_classifications.md)
   : Classify Cost-Effectiveness Evaluation Rows Using Multi-Section
   Decision Rules
+- [`add_ee_type_cols()`](https://ready4-dev.github.io/compendium/reference/add_ee_type_cols.md)
+  : Tag row-level EE types and mutually-exclusive keep flags per
+  comparison
 - [`add_effectiveness_to_menu_tb()`](https://ready4-dev.github.io/compendium/reference/add_effectiveness_to_menu_tb.md)
   : Integrate Clinical Effectiveness Evidence Into the
   Cost-Effectiveness Menu
@@ -157,6 +160,8 @@ DT widgets.
 
 - [`make_active_menu_codebook_tb()`](https://ready4-dev.github.io/compendium/reference/make_active_menu_codebook_tb.md)
   : Build Active Intervention Menu Codebook Table
+- [`make_algo_reviewer_diff_tb()`](https://ready4-dev.github.io/compendium/reference/make_algo_reviewer_diff_tb.md)
+  : Flag active algorithm vs. reviewer contradictions (Report 2)
 - [`make_all_pf_summaries_ls()`](https://ready4-dev.github.io/compendium/reference/make_all_pf_summaries_ls.md)
   : Build All Prevention First Summary Tables
 - [`make_alpha_footnote_labels_chr()`](https://ready4-dev.github.io/compendium/reference/make_alpha_footnote_labels_chr.md)
@@ -175,10 +180,15 @@ DT widgets.
   : Clean Intervention Description Strings
 - [`make_cohort_ce_results_ls()`](https://ready4-dev.github.io/compendium/reference/make_cohort_ce_results_ls.md)
   : Build Cohort Cost-Effectiveness Results Bundle
+- [`make_data_qa_flags_tb()`](https://ready4-dev.github.io/compendium/reference/make_data_qa_flags_tb.md)
+  : Run objective data & extraction QA checks for Report 2
 - [`make_eag_menu_bundle_ls()`](https://ready4-dev.github.io/compendium/reference/make_eag_menu_bundle_ls.md)
   : Build Evidence Advisory Group Menu Bundle
 - [`make_eag_pipeline_paths_ls()`](https://ready4-dev.github.io/compendium/reference/make_eag_pipeline_paths_ls.md)
   : Build EAG Pipeline File Paths Configuration
+- [`make_ee_type_filter_ls()`](https://ready4-dev.github.io/compendium/reference/make_ee_type_filter_ls.md)
+  : Split a classified cohort tibble using per-comparison EE-type
+  exclusivity
 - [`make_effectiveness_dist_tb()`](https://ready4-dev.github.io/compendium/reference/make_effectiveness_dist_tb.md)
   : Build Effectiveness Distribution Summary Table
 - [`make_export_catalogue_tb()`](https://ready4-dev.github.io/compendium/reference/make_export_catalogue_tb.md)
@@ -207,6 +217,8 @@ DT widgets.
   : Build Australian vs. International Divergence Table
 - [`make_inflation_audit_ls()`](https://ready4-dev.github.io/compendium/reference/make_inflation_audit_ls.md)
   : Audit Prior Inflation and Currency Adjustments
+- [`make_input_lineage_diff_tb()`](https://ready4-dev.github.io/compendium/reference/make_input_lineage_diff_tb.md)
+  : Diff two workbook snapshots for Report 1 (Input Lineage)
 - [`make_intervention_menu_tb()`](https://ready4-dev.github.io/compendium/reference/make_intervention_menu_tb.md)
   : Build Standardised Intervention Menu Table
 - [`make_intl_qa_audit_ls()`](https://ready4-dev.github.io/compendium/reference/make_intl_qa_audit_ls.md)
@@ -225,12 +237,17 @@ DT widgets.
   : Build Nominations Distribution Summary Table
 - [`make_non_aus_intl_tb()`](https://ready4-dev.github.io/compendium/reference/make_non_aus_intl_tb.md)
   : Filter Non-Australian International Comparisons
+- [`make_override_audit_tb()`](https://ready4-dev.github.io/compendium/reference/make_override_audit_tb.md)
+  : Audit qa_overrides_37_tb against visual_compare_tb for silent misses
+  (Report 1)
 - [`make_paper_conversion_tb()`](https://ready4-dev.github.io/compendium/reference/make_paper_conversion_tb.md)
   : Compute Paper-Level PPP and CPI Conversion Factors
 - [`make_paper_metadata_tb()`](https://ready4-dev.github.io/compendium/reference/make_paper_metadata_tb.md)
   : Build Deduplicated Paper-Level Metadata Table
 - [`make_pf_summary_level_tb()`](https://ready4-dev.github.io/compendium/reference/make_pf_summary_level_tb.md)
   : Build Prevention First Summary Table at Specified Grouping Level
+- [`make_policy_grid_ls()`](https://ready4-dev.github.io/compendium/reference/make_policy_grid_ls.md)
+  : Build Report 3 Policy Sensitivity Envelope from cached cohorts
 - [`make_pooled_ce_analysis_ls()`](https://ready4-dev.github.io/compendium/reference/make_pooled_ce_analysis_ls.md)
   : Run Pooled Cost-Effectiveness Synthesis Pipeline
 - [`make_ppp_cpi_harmonised_ls()`](https://ready4-dev.github.io/compendium/reference/make_ppp_cpi_harmonised_ls.md)
@@ -261,6 +278,9 @@ DT widgets.
   : Build Stage 1 Parsing and Normalisation Ontology
 - [`make_stage1_triage_ls()`](https://ready4-dev.github.io/compendium/reference/make_stage1_triage_ls.md)
   : Build Stage 1 Diagnostic Triage Bundle
+- [`make_stage_attrition_tb()`](https://ready4-dev.github.io/compendium/reference/make_stage_attrition_tb.md)
+  : Track row attrition from visual_compare_tb to classified_tb (Report
+  1)
 - [`make_study_meta_tb()`](https://ready4-dev.github.io/compendium/reference/make_study_meta_tb.md)
   : Resolve Study-Level Currency and Price Year Metadata
 - [`make_styled_9col_tb()`](https://ready4-dev.github.io/compendium/reference/make_styled_9col_tb.md)
@@ -286,6 +306,8 @@ DT widgets.
 
 Console inspection helpers for paper-level audit triage.
 
+- [`print_ee_type_audit()`](https://ready4-dev.github.io/compendium/reference/print_ee_type_audit.md)
+  : Print an EE-type deduplication audit summary to console
 - [`print_paper()`](https://ready4-dev.github.io/compendium/reference/print_paper.md)
   : Print Full Diagnostic Audit Trace for a Single Paper
 
@@ -308,6 +330,9 @@ application.
 
 - [`transform_cost_outcome_uncertainty_bounds()`](https://ready4-dev.github.io/compendium/reference/transform_cost_outcome_uncertainty_bounds.md)
   : Parse Incremental Cost and Outcome Uncertainty Bounds From Text
+
+- [`transform_horizon_key_chr()`](https://ready4-dev.github.io/compendium/reference/transform_horizon_key_chr.md)
+  : Normalise time-horizon strings for comparison-key matching
 
 - [`transform_master_uncertainty_bounds()`](https://ready4-dev.github.io/compendium/reference/transform_master_uncertainty_bounds.md)
   :
@@ -515,8 +540,7 @@ Functions that enrich, filter, and harmonise input and catalogue tables.
   : Filter and Prepare Value Catalogue Rows by Perspective,
   Completeness, and QA
 - [`update_to_filter_intl()`](https://ready4-dev.github.io/compendium/reference/update_to_filter_intl.md)
-  : Filter International Evidence Cohort to In-Scope Interventions and
-  Primary Slices
+  : Normalize and Deduplicate International Cost-Effectiveness Results
 - [`update_to_normalized_list()`](https://ready4-dev.github.io/compendium/reference/update_to_normalized_list.md)
   : Deduplicate and Sort Pattern Vectors Longest-First Within a Named
   List
@@ -556,6 +580,8 @@ regression tests.
   : Check Whether Currency Codes Differ From the Target Currency
 - [`validate_pipeline_regression()`](https://ready4-dev.github.io/compendium/reference/validate_pipeline_regression.md)
   : Run Regression Assertions on Normalized Pipeline Output
+- [`validate_scaled_ci_bounds()`](https://ready4-dev.github.io/compendium/reference/validate_scaled_ci_bounds.md)
+  : Validate Scaled Confidence Interval Bounds
 
 ## Write Reports and Bundles
 
@@ -578,6 +604,8 @@ menus.
 - [`write_rds_bundle()`](https://ready4-dev.github.io/compendium/reference/write_rds_bundle.md)
   : Save an R Object Bundle to RDS Creating Parent Directories
   Automatically
+- [`write_validation_workbook()`](https://ready4-dev.github.io/compendium/reference/write_validation_workbook.md)
+  : Export Reports 1-3 as a reviewer-ready Excel action log
 - [`write_vc_pipeline_outputs()`](https://ready4-dev.github.io/compendium/reference/write_vc_pipeline_outputs.md)
   : Export Full Value Catalogue Pipeline CSV, RDS, HTML, and PF Summary
   Deliverables
