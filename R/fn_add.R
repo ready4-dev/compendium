@@ -90,7 +90,13 @@ add_ce_classifications <- function(
       )
     )
 
-  sec_a_chr <- make_sec_a_ce_chr(work_tb, t_low_aud_1L_dbl, t_high_aud_1L_dbl, prob_cut_1L_dbl)
+  sec_a_chr <- make_sec_a_ce_chr(
+    work_tb                    = work_tb,
+    t_low_aud_1L_dbl           = t_low_aud_1L_dbl,
+    t_high_aud_1L_dbl          = t_high_aud_1L_dbl,
+    prob_cut_1L_dbl            = prob_cut_1L_dbl,
+    intl_gt_high_not_ce_1L_lgl = intl_gt_high_not_ce_1L_lgl
+  )
   sec_b_chr <- make_sec_b_ce_chr(work_tb)
   sec_c_chr <- make_sec_c_ce_chr(work_tb)
 
@@ -1096,14 +1102,21 @@ add_official_ce_qa_tb <- function(tb,
   is_util_txt <- grepl("\\bqalys?\\b|\\bdalys?\\b", txt_low) & !is_nat_text
   is_util     <- is_util_col | is_util_txt
 
+  txt_dom_scan  <- transform_dom_status_scan_chr(txt_raw)
   is_active_dom <- get_active_dom_lgl(txt_raw)
+  has_dom_tok   <- grepl("\\bdominant\\b", txt_dom_scan, perl = TRUE)
+  has_cs_tok    <- grepl(
+    "\\bcost[- ]?saving\\b(?!\\s+(?:from|of|to)\\b|[^.;\\n]{0,40}:\\s*[-+\u2212]?\\s*(?:aud\\$|a\\$|usd\\$|\\$))",
+    txt_dom_scan,
+    perl = TRUE
+  )
   is_dom_pos <- (is_active_dom |
                    ce_stat == "dominant" |
-                   (grepl("\\bdominant\\b|cost[- ]?saving", txt_low) &
-                      !grepl("not\\s+cost[- ]?saving|\\bdominated\\b|sav(?:e|ed|ing)\\s+per\\s+(?:qaly|daly)\\s+(?:loss|lost)", txt_low))) &
+                   ((has_dom_tok | has_cs_tok) &
+                      !grepl("not\\s+cost[- ]?saving|\\bdominated\\b|sav(?:e|ed|ing)\\s+per\\s+(?:qaly|daly)\\s+(?:loss|lost)", txt_dom_scan, perl = TRUE))) &
     !is_sw
   is_dom_neg <- !is_active_dom &
-    (ce_stat == "dominated" | grepl("\\bdominated\\b", txt_low)) &
+    (ce_stat == "dominated" | grepl("\\bdominated\\b", txt_dom_scan, perl = TRUE)) &
     !is_sw
 
   is_not_rep <- !(is_dom_pos | is_dom_neg | is_sw) & grepl("not\\s+reported", txt_low) & is.na(ce_val)
@@ -1199,7 +1212,7 @@ add_official_ce_qa_tb <- function(tb,
     is_ratio & off_chr == roi_judgement_lbl_1L_chr ~ "ROI > 1 (judgement call)",
     !is_util & is_nat_text & off_chr == "Uncertain" ~ "Natural-unit result (judgement call)",
     !is_util & !is_nat_text & off_chr == "Uncertain" ~ "Action: Confirm outcome unit",
-    is_util & !is_dom_pos & !is_dom_neg & !is_sw & !is.na(ce_val) & ce_val < 0 ~ "Action: Check negative ICER sign",
+    !is_nb & is_util & !is_dom_pos & !is_dom_neg & !is_sw & !is.na(ce_val) & ce_val < 0 ~ "Action: Check negative ICER sign",
     rev_v == off_chr ~ "Agreed",
     in_allow ~ "Verify in paper (no CI extracted)",
     TRUE ~ "Action: Check disagreement"
@@ -1222,7 +1235,7 @@ add_official_ce_qa_tb <- function(tb,
     is_ratio ~ paste0("ROI / BCR (", transform_fmt_amt_chr(roi_val), ") with ", ev_txt, " -> rules assign ", off_chr, "."),
     !is_util & is_nat_text ~ "Clinical / natural-unit outcome (not QALY/DALY) and not Dominant/Dominated — protocol marks Uncertain pending reviewer judgement.",
     !is_util & !is_nat_text ~ "Outcome unit (e.g., QALY vs. clinical scale) was not detected in this row — confirm what unit the ICER uses.",
-    is_util & !is_dom_pos & !is_dom_neg & !is_sw & !is.na(ce_val) & ce_val < 0 ~
+    !is_nb & is_util & !is_dom_pos & !is_dom_neg & !is_sw & !is.na(ce_val) & ce_val < 0 ~
       "Negative ICER without 'Dominant' or 'saving per QALY loss' wording — confirm in paper whether it is cost-saving (better) or dominated (worse).",
     is_sw ~ paste0("Less costly & less effective (south-west quadrant): saving per QALY lost (", currency_sym_1L_chr, transform_fmt_amt_chr(abs(ce_val)), ") compared against ", low_lbl_1L, " -> ", off_chr, "."),
     is_dom_neg ~ "Dominated (higher cost, worse outcomes) -> rules assign Not CE.",

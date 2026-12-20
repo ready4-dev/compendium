@@ -640,13 +640,27 @@ make_ce_ready_input_tb <- function(data_tb) {
     TRUE                ~ FALSE
   )
 
+  res_txt_chr <- get_optional_vec(data_tb, c("Final_Result_Text", "Result_Text"), "character")
+  if (is.null(res_txt_chr) || length(res_txt_chr) != nrow(data_tb)) {
+    res_txt_chr <- rep("", nrow(data_tb))
+  }
+  sw_inc_c_dbl <- get_optional_vec(data_tb, "Incremental_Cost", "numeric")
+  sw_inc_o_dbl <- get_optional_vec(data_tb, "Incremental_Outcome", "numeric")
+  sw_raw_lgl   <- get_optional_vec(data_tb, c("SW_Quadrant", "SW_Quadrant_lgl"), "logical")
+  sw_quad_lgl  <- get_sw_quadrant_lgl(
+    text_chr     = res_txt_chr,
+    inc_cost_dbl = sw_inc_c_dbl,
+    inc_out_dbl  = sw_inc_o_dbl,
+    sw_flag_lgl  = sw_raw_lgl
+  )
+
   data_tb %>%
     dplyr::mutate(
       Is_International = dplyr::coalesce(get_vec_typed(., "Is_International", "logical"), is_intl_lgl),
       CE_Probability = get_vec_typed(., "CE_Probability", "numeric"),
       Study_WTP_AUD = get_vec_typed(., "Study_WTP_AUD", "numeric"),
       Converted_WTP_AUD = get_vec_typed(., "Converted_WTP_AUD", "numeric"),
-      SW_Quadrant = get_vec_typed(., "SW_Quadrant", "logical"),
+      SW_Quadrant = sw_quad_lgl,
       Cost_P_Value = get_vec_typed(., "Cost_P_Value", "numeric"),
       Outcome_P_Value = get_vec_typed(., "Outcome_P_Value", "numeric")
     )
@@ -10598,7 +10612,7 @@ make_sec_a_ce_chr <- function(
     t_low_aud_1L_dbl  = 64000,
     t_high_aud_1L_dbl = 96000,
     prob_cut_1L_dbl   = 0.60,
-    intl_gt_high_not_ce_1L_lgl = intl_gt_high_not_ce_1L_lgl
+    intl_gt_high_not_ce_1L_lgl = TRUE
 ) {
   wtp_ref_dbl  <- dplyr::coalesce(work_tb[[".study_wtp_aud_dbl"]], work_tb[[".ce_val_dbl"]])
   prob_wtp_dbl <- get_vec_typed(work_tb, ".prob_wtp_dbl", "numeric")
@@ -10732,16 +10746,20 @@ make_sec_c_ce_chr <- function(work_tb) {
 #' @param t_high_aud_1L_dbl Numeric scalar upper willingness-to-pay threshold in AUD (e.g., 50,000 AUD/QALY).
 #' @param wtp_aud_1L_dbl Numeric scalar reference willingness-to-pay threshold in AUD used for net monetary benefit evaluation.
 #' @param prob_cut_1L_dbl Numeric scalar probability threshold used to classify probabilistic cost-effectiveness.
+#' @param intl_gt_high_not_ce_1L_lgl Logical - classify all international
+#'   results as not cost-effective when point estimate exceeds
+#'   `t_high_aud_1L_dbl` (regardless of uncertainty bounds).
 #'
 #' @return Character vector of completed cost-effectiveness classifications.
 #' @export
 make_sec_d_ce_chr <- function(
     work_tb,
     base_class_chr,
-    t_low_aud_1L_dbl  = 64000,
-    t_high_aud_1L_dbl = 96000,
-    wtp_aud_1L_dbl    = 96000,
-    prob_cut_1L_dbl   = 0.60
+    t_low_aud_1L_dbl           = 64000,
+    t_high_aud_1L_dbl          = 96000,
+    wtp_aud_1L_dbl             = 96000,
+    prob_cut_1L_dbl            = 0.60,
+    intl_gt_high_not_ce_1L_lgl = TRUE
 ) {
   wtp_aud_dbl <- dplyr::coalesce(work_tb$.conv_wtp_aud_dbl, work_tb$.study_wtp_aud_dbl, wtp_aud_1L_dbl)
 
@@ -10753,7 +10771,8 @@ make_sec_d_ce_chr <- function(
     work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_dbl > t_high_aud_1L_dbl &
       work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl >= prob_cut_1L_dbl ~
       "Judgement call, check with Cathy",
-    work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_dbl > t_high_aud_1L_dbl ~
+    isTRUE(intl_gt_high_not_ce_1L_lgl) &
+      work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_dbl > t_high_aud_1L_dbl ~
       "Not CE",
     work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_dbl < t_high_aud_1L_dbl ~
       base_class_chr,
@@ -11353,20 +11372,31 @@ make_stage1_master_ls <- function(
     ) %>%
     dplyr::distinct(.data$Paper_id, .data$Final_Result_Text, .keep_all = TRUE)
 
+  no_colon_curr_pat_1L_chr <- "^[A-Za-z][A-Za-z0-9 ()/-]*\\$[0-9][0-9,]*(?:\\.[0-9]+)?\\z"
   intervention_link_tb <- result_label_tb %>%
+    dplyr::mutate(
+      .res_txt_trim_chr  = trimws(dplyr::coalesce(.data$Final_Result_Text, "")),
+      .has_colon_lgl     = stringr::str_detect(.data$.res_txt_trim_chr, ":"),
+      .no_colon_curr_lgl = !.data$.has_colon_lgl &
+        grepl(no_colon_curr_pat_1L_chr, .data$.res_txt_trim_chr, perl = TRUE)
+    ) %>%
     dplyr::filter(
       .data$Result_Entity_Type == "Intervention",
       !is.na(.data$Result_Entity_Label),
-      stringr::str_detect(dplyr::coalesce(.data$Final_Result_Text, ""), ":"),
+      .data$.has_colon_lgl | .data$.no_colon_curr_lgl,
       !stringr::str_detect(
         stringr::str_to_lower(.data$Result_Entity_Label),
-        "^(?:compared\\s+to|versus|vs\\.?|relative\\s+to|against|base\\s*case|primary|sensitivity|scenario|model|overall|total)\\b"
+        "^(?:compared\\s+to|versus|vs\\.?|relative\\s+to|against|base\\s*case|primary|sensitivity|scenario|model|overall|total|unknown)\\b"
       )
     ) %>%
     dplyr::transmute(
       Paper_id                    = .data$Paper_id,
       Final_Result_Text           = .data$Final_Result_Text,
-      Explicit_Intervention_Label = .data$Result_Entity_Label
+      Explicit_Intervention_Label = dplyr::if_else(
+        .data$.no_colon_curr_lgl,
+        stringr::str_squish(sub("\\s*\\$[0-9][0-9,]*(?:\\.[0-9]+)?\\z", "", .data$Result_Entity_Label, perl = TRUE)),
+        .data$Result_Entity_Label
+      )
     ) %>%
     dplyr::distinct(.data$Paper_id, .data$Final_Result_Text, .keep_all = TRUE)
 

@@ -27,10 +27,22 @@ reference:
   desc: Functions that append derived economic classifications and metadata columns.
   contents:
   - starts_with("add_")
+- title: Assert
+  desc: Functions that verify required conditions are met (to be used within other functions).
+  contents:
+  - starts_with("assert_")
+- title: Calculate numeric values
+  desc: Functions that perform numeric calculations.
+  contents:
+  - starts_with("calculate_")
 - title: Retrieve and Parse Components
   desc: Low-level parsers and lookup getters for costs, outcomes, CIs, and currencies.
   contents:
   - starts_with("get_")
+- title: Knit markdown
+  desc: Functions that render documents from Rmarkdown.
+  contents:
+  - starts_with("knit_")
 - title: Make Pipeline Objects and Tables
   desc: Constructors for configs, ontologies, stage outputs, audit tables, and DT widgets.
   contents:
@@ -43,6 +55,10 @@ reference:
   desc: Functions for ingesting source workbooks and override files.
   contents:
   - starts_with("read_")
+- title: Remove data
+  desc: Functions that remove information from objects loaded in memory.
+  contents:
+  - starts_with("remove_")
 - title: Transform and Normalise Data
   desc: Text expansion, taxonomy harmonisation, unit deduplication, and override application.
   contents:

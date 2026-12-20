@@ -220,6 +220,26 @@ transform_dom_status_scan_chr <- function(text_chr) {
     out_chr,
     perl = TRUE
   )
+  # Mask secondary dominant/dominated clauses after a leading SW saving-per-QALY/DALY figure
+  sw_lead_pat_1L_chr <- paste0(
+    "^([-+\u2212]?(?:aud\\$|a\\$|usd\\$|\\$)\\s*[0-9,]+(?:\\.[0-9]+)?",
+    "\\s+sav(?:e|ed|ing)\\s+per\\s+(?:qaly|daly)\\s+(?:loss|lost)\\b).*\\z"
+  )
+  out_chr <- sub(sw_lead_pat_1L_chr, "\\1", out_chr, perl = TRUE)
+  # Mask trailing "ICER (CEA): Dominant/Dominated" after a primary utility ICER currency result
+  util_lead_pat_1L_chr <- paste0(
+    "^((?:\\$|cost)\\s+per\\s+(?:qaly|daly|ly|life[- ]?year)\\s+(?:gained|averted)",
+    "(?:\\s*\\([^)]*\\))?\\s*:\\s*[-+\u2212]?(?:aud\\$|a\\$|usd\\$|\\$)\\s*[0-9,]+(?:\\.[0-9]+)?)",
+    "\\s+icer\\s*\\(cea\\)\\s*:\\s*(?:dominant|dominated).*\\z"
+  )
+  out_chr <- sub(util_lead_pat_1L_chr, "\\1", out_chr, perl = TRUE)
+  # Mask "cost-saving per" only when preceded by an explicit currency figure (preserves AUS 538)
+  out_chr <- gsub(
+    "((?:aud\\$|a\\$|usd\\$|\\$)\\s*[0-9,]+(?:\\.[0-9]+)?[^.;\\n]{0,30}?)\\bcost[-\\s]+saving\\s+per\\b",
+    "\\1 ",
+    out_chr,
+    perl = TRUE
+  )
   out_chr <- gsub(act_pat_1L_chr, " dominant ", out_chr, perl = TRUE)
   stringr::str_squish(out_chr)
 }

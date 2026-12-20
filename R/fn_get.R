@@ -2331,7 +2331,8 @@ get_numeric_result <- function(text_chr) {
     stringr::str_squish()
   text_lower_chr <- stringr::str_to_lower(text_chr)
 
-  if (stringr::str_detect(text_lower_chr, "^(?:nr|not\\s+reported|n\\.?/?a\\.?)(?![a-z])")) {
+  if (stringr::str_detect(text_lower_chr, "^[:;\\s-]*(?:nr|not\\s+reported|n\\.?/?a\\.?|unknown)(?![a-z])") ||
+      grepl(":\\s*cost[- ]?saving\\s*\\z", text_lower_chr, perl = TRUE)) {
     return(list(status = "Unknown", value = NA_real_, scale = NA_character_))
   }
 
@@ -2964,7 +2965,8 @@ get_result_status <- function(
   text_chr <- stringr::str_squish(text_chr)
   text_lower_chr <- stringr::str_to_lower(text_chr)
 
-  if (stringr::str_detect(text_lower_chr, "^(?:nr|not\\s+reported|n\\.?/?a\\.?)(?![a-z])")) {
+  if (stringr::str_detect(text_lower_chr, "^[:;\\s-]*(?:nr|not\\s+reported|n\\.?/?a\\.?|unknown)(?![a-z])") ||
+      grepl(":\\s*cost[- ]?saving\\s*\\z", text_lower_chr, perl = TRUE)) {
     return("Unknown")
   }
 

@@ -9,7 +9,7 @@ make_sec_a_ce_chr(
   t_low_aud_1L_dbl = 64000,
   t_high_aud_1L_dbl = 96000,
   prob_cut_1L_dbl = 0.6,
-  intl_gt_high_not_ce_1L_lgl = intl_gt_high_not_ce_1L_lgl
+  intl_gt_high_not_ce_1L_lgl = TRUE
 )
 }
 \arguments{
