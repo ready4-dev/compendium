@@ -1067,6 +1067,8 @@ add_official_ce_qa_tb <- function(tb,
   prob_ce  <- dplyr::if_else(!is.na(prob_raw) & prob_raw > 1, prob_raw / 100, prob_raw)
   prob_wtp <- get_safe_col_num(tb, "CE_Prob_WTP")
   sw_col   <- if ("SW_Quadrant" %in% names(tb)) dplyr::coalesce(as.logical(tb[["SW_Quadrant"]]), FALSE) else rep(FALSE, nrow(tb))
+  inc_cost <- get_safe_col_num(tb, "Incremental_Cost")
+  inc_out  <- get_safe_col_num(tb, "Incremental_Outcome")
   rev_v    <- trimws(get_safe_col_chr(tb, "CE_Code_Reviewer"))
 
   has_ci           <- !is.na(ce_lo) & !is.na(ce_hi)
@@ -1080,7 +1082,12 @@ add_official_ce_qa_tb <- function(tb,
   p_high_ge <- has_prob & prob_ce >= prob_cut_1L & (is.na(prob_wtp) | prob_wtp <= t_high_1L)
   p_high_lt <- has_prob & prob_ce <  prob_cut_1L & (is.na(prob_wtp) | prob_wtp >= t_high_1L)
 
-  is_sw <- sw_col | grepl("saving\\s+per\\s+(qaly|daly)\\s+loss|per\\s+(qaly|daly)\\s+loss|south[- ]?west|less\\s+costly.*less\\s+effective", txt_low)
+  is_sw <- get_sw_quadrant_lgl(
+    text_chr     = txt_raw,
+    inc_cost_dbl = inc_cost,
+    inc_out_dbl  = inc_out,
+    sw_flag_lgl  = sw_col
+  )
   is_nat_text <- grepl(
     "point\\s+improved|per\\s+case|responder|perceived\\s+recovery|day\\s+worked|\\bcwly\\b|symptom|remission|episode|avoided|prevented|hospital[- ]?free|relapse|abstinen",
     txt_low
@@ -1089,9 +1096,15 @@ add_official_ce_qa_tb <- function(tb,
   is_util_txt <- grepl("\\bqalys?\\b|\\bdalys?\\b", txt_low) & !is_nat_text
   is_util     <- is_util_col | is_util_txt
 
-  is_dom_pos <- (ce_stat == "dominant" | (grepl("\\bdominant\\b|cost[- ]?saving", txt_low) &
-                                            !grepl("not\\s+cost[- ]?saving|\\bdominated\\b|saving\\s+per\\s+(qaly|daly)\\s+loss", txt_low))) & !is_sw
-  is_dom_neg <- (ce_stat == "dominated" | grepl("\\bdominated\\b", txt_low)) & !is_sw
+  is_active_dom <- get_active_dom_lgl(txt_raw)
+  is_dom_pos <- (is_active_dom |
+                   ce_stat == "dominant" |
+                   (grepl("\\bdominant\\b|cost[- ]?saving", txt_low) &
+                      !grepl("not\\s+cost[- ]?saving|\\bdominated\\b|sav(?:e|ed|ing)\\s+per\\s+(?:qaly|daly)\\s+(?:loss|lost)", txt_low))) &
+    !is_sw
+  is_dom_neg <- !is_active_dom &
+    (ce_stat == "dominated" | grepl("\\bdominated\\b", txt_low)) &
+    !is_sw
 
   is_not_rep <- !(is_dom_pos | is_dom_neg | is_sw) & grepl("not\\s+reported", txt_low) & is.na(ce_val)
   is_nb      <- stat_u %in% c("INMB", "NMB") | grepl("\\binmb\\b|\\bnmb\\b|net\\s+(monetary\\s+)?benefit", txt_low)
@@ -1168,8 +1181,8 @@ add_official_ce_qa_tb <- function(tb,
     is_not_rep ~ NA_character_,
     is_nb & !is.na(ce_val) & ce_val > 0 & !has_ci & !has_prob ~ "CE; Uncertain",
     is_nb & !is.na(ce_val) & ce_val < 0 & !has_ci & !has_prob ~ "Not CE; Uncertain",
-    is_util & (is_dom_pos | (!is.na(ce_val) & ce_val < t_low_1L)) & !has_ci & !has_prob ~ "CE; Uncertain",
-    is_util & !is.na(ce_val) & ce_val >= t_low_1L & ce_val <= t_high_1L & !has_ci & !has_prob ~ "Marginally CE; Uncertain",
+    !is_sw & is_util & (is_dom_pos | (!is.na(ce_val) & ce_val < t_low_1L)) & !has_ci & !has_prob ~ "CE; Uncertain",
+    !is_sw & is_util & !is.na(ce_val) & ce_val >= t_low_1L & ce_val <= t_high_1L & !has_ci & !has_prob ~ "Marginally CE; Uncertain",
     TRUE ~ NA_character_
   )
   in_allow <- if (length(rev_v) == 0L || length(allow_chr) == 0L) {
@@ -1193,6 +1206,8 @@ add_official_ce_qa_tb <- function(tb,
   )
 
   why_base <- dplyr::case_when(
+    is_sw & !is.na(ce_val) ~ paste0("Less costly & less effective (south-west quadrant): saving per QALY lost (", currency_sym_1L_chr, transform_fmt_amt_chr(abs(ce_val)), ") compared against ", low_lbl_1L, " -> ", off_chr, "."),
+    is_sw ~ "Less costly & less effective (south-west quadrant), but no numeric saving per QALY/DALY lost was extracted.",
     is_not_rep ~ "Result entered as 'Not reported' or has no numeric value.",
     is.na(off_chr) ~ "Insufficient numeric details extracted to apply automated CE rules.",
     status_chr == "Agreed" ~ paste0("Reviewer and rules agree (", off_chr, "; ", ev_txt, ")."),
@@ -1322,11 +1337,23 @@ add_record_tier_flags_tb <- function(tb,
   is_excl_iv <- if (is.function(exclude_arm_fn)) dplyr::coalesce(as.logical(exclude_arm_fn(iv_raw)), FALSE) else rep(FALSE, nrow(tb))
   is_med_cp  <- if (is.function(exclude_arm_fn)) dplyr::coalesce(as.logical(exclude_arm_fn(cp_raw)), FALSE) else calculate_med_only_arm_lgl(cp_raw)
 
-  is_dom_pos <- (ce_stat == "dominant" | (grepl("\\bdominant\\b|cost[- ]?saving", txt_low) &
-                                            !grepl("not\\s+cost[- ]?saving|\\bdominated\\b", txt_low)))
-  is_dom_neg <- (ce_stat == "dominated" | grepl("\\bdominated\\b", txt_low))
-  is_sw      <- grepl("saving\\s+per\\s+(qaly|daly)\\s+loss|per\\s+(qaly|daly)\\s+loss|south[- ]?west|less\\s+costly.*less\\s+effective", txt_low)
-  is_dom_any <- is_dom_pos | is_dom_neg | is_sw
+  txt_raw_chr  <- dplyr::coalesce(get_safe_col_chr(tb, "Final_Result_Text"), "")
+  inc_cost_dbl <- get_safe_col_num(tb, "Incremental_Cost")
+  inc_out_dbl  <- get_safe_col_num(tb, "Incremental_Outcome")
+  sw_col_lgl   <- if ("SW_Quadrant" %in% names(tb)) dplyr::coalesce(as.logical(tb[["SW_Quadrant"]]), FALSE) else rep(FALSE, nrow(tb))
+
+  is_active_dom <- get_active_dom_lgl(txt_raw_chr)
+  is_sw         <- get_sw_quadrant_lgl(
+    text_chr     = txt_raw_chr,
+    inc_cost_dbl = inc_cost_dbl,
+    inc_out_dbl  = inc_out_dbl,
+    sw_flag_lgl  = sw_col_lgl
+  )
+  is_dom_pos    <- is_active_dom | ce_stat == "dominant" |
+    (grepl("\\bdominant\\b|cost[- ]?saving", txt_low) &
+       !grepl("not\\s+cost[- ]?saving|\\bdominated\\b|sav(?:e|ed|ing)\\s+per\\s+(?:qaly|daly)\\s+(?:loss|lost)", txt_low))
+  is_dom_neg    <- !is_active_dom & (ce_stat == "dominated" | grepl("\\bdominated\\b", txt_low))
+  is_dom_any    <- is_dom_pos | is_dom_neg | is_sw
 
   is_inmb     <- stat_u %in% c("INMB", "NMB") | ee_det == "NB" | grepl("\\binmb\\b|\\bnmb\\b|net\\s+(monetary\\s+)?benefit", txt_low)
   is_roi      <- stat_u == "ROI" | grepl("\\broi\\b|return\\s+on\\s+investment", txt_low)
@@ -1387,11 +1414,55 @@ add_record_tier_flags_tb <- function(tb,
   )
   is_combo_cp <- grepl("\\+|\\band\\b|\\bplus\\b|\\bcombined\\b", cp_base)
 
-  study_ivs_ls <- split(iv_base, pid_chr)
+  pid_key_chr <- sub("\\.0\\z", "", trimws(dplyr::coalesce(pid_chr, "<NA>")), perl = TRUE)
+  srow_chr    <- trimws(dplyr::coalesce(get_safe_col_chr(tb, ".summary_row_id"), ""))
+  mode_chr    <- trimws(dplyr::coalesce(get_safe_col_chr(tb, "Evaluation_Assembly_Mode"), ""))
+
+  # W2-A: Metadata_Linkage umbrella row sharing (Paper_id, .summary_row_id) with Explicit_* row
+  row_key_chr   <- paste(pid_key_chr, srow_chr, sep = "||")
+  is_expl_lgl   <- mode_chr %in% c("Explicit_Comparison", "Explicit_Intervention")
+  expl_keys_chr <- unique(row_key_chr[is_expl_lgl & nzchar(srow_chr)])
+  is_w2_umbrella_lgl <- mode_chr == "Metadata_Linkage" & nzchar(srow_chr) & (row_key_chr %in% expl_keys_chr)
+
+  # W2-B: Leading-preposition malformed fragment intervention label
+  frag_iv_pat_1L_chr <- "^(?:of|for|vs\\.?|versus|and|or|with|to|in|at|by|from|on)\\s+"
+  is_w2_fragment_lgl <- grepl(frag_iv_pat_1L_chr, tolower(trimws(dplyr::coalesce(iv_raw, ""))), perl = TRUE)
+
+  # W2-C: Tight null / reference-arm-as-intervention whitelist (preserves "No tailored feedback")
+  ref_iv_pat_1L_chr <- paste0(
+    "^(?:tau(?:-o)?|uc|sau|cau|usual\\s+care|standard\\s+care|treatment\\s+as\\s+usual|",
+    "care\\s+as\\s+usual|service\\s+as\\s+usual|routine\\s+(?:care|practice)|",
+    "no\\s+(?:treatment|tx|intervention|care|therapy|active\\s+treatment)|",
+    "do\\s+nothing|placebo|wlc|wl|wait[- ]?list(?:\\s+control)?|waiting\\s+list(?:\\s+control)?)\\z"
+  )
+  is_w2_ref_iv_lgl   <- grepl(ref_iv_pat_1L_chr, iv_base, perl = TRUE)
+  is_w2_artifact_lgl <- is_w2_umbrella_lgl | is_w2_fragment_lgl | is_w2_ref_iv_lgl
+  is_tier_excl_lgl   <- is_excl_iv | is_w2_artifact_lgl
+
+  # Exclude import artifacts from active-arm lookup so they cannot trigger H2H labels
+  active_iv_keep_lgl <- !is_w2_artifact_lgl
+  study_ivs_ls <- split(iv_base[active_iv_keep_lgl], pid_key_chr[active_iv_keep_lgl])
   cp_is_active_lgl <- mapply(function(pid, cb) {
-    nzchar(cb) && cb %in% study_ivs_ls[[pid]]
-  }, pid_chr, cp_base, USE.NAMES = FALSE)
+    peers <- study_ivs_ls[[pid]]
+    nzchar(cb) && !is.null(peers) && cb %in% peers
+  }, pid_key_chr, cp_base, USE.NAMES = FALSE)
   cp_is_h2h_lgl <- cp_is_active_lgl & !is_tau_cp
+
+  # W2-D: Abbreviated H2H arm whose word-prefix matches a non-combo, non-H2H peer in the same study
+  non_h2h_peer_lgl    <- !is_tier_excl_lgl & !is_not_rep & !cp_is_h2h_lgl
+  non_h2h_peer_ivs_ls <- split(iv_base[non_h2h_peer_lgl], pid_key_chr[non_h2h_peer_lgl])
+  is_w2_h2h_abbrev_lgl <- vapply(seq_len(nrow(tb)), function(i) {
+    if (!cp_is_h2h_lgl[i] || is_tier_excl_lgl[i]) return(FALSE)
+    ib <- iv_base[i]
+    if (!nzchar(ib)) return(FALSE)
+    peers <- non_h2h_peer_ivs_ls[[pid_key_chr[i]]]
+    if (is.null(peers) || length(peers) == 0L) return(FALSE)
+    pfx_1L <- paste0(ib, " ")
+    hit_chr <- peers[startsWith(peers, pfx_1L)]
+    if (length(hit_chr) == 0L) return(FALSE)
+    tail_chr <- substring(hit_chr, nchar(pfx_1L) + 1L)
+    any(!grepl("^(?:\\+|&|/|and\\b|plus\\b|with\\b|combined\\b|followed\\s+by\\b)", tail_chr, perl = TRUE))
+  }, logical(1L))
 
   comp_rank <- dplyr::case_when(
     is_tau_cp                                 ~ 1L,
@@ -1414,35 +1485,40 @@ add_record_tier_flags_tb <- function(tb,
     .intv_key       = intv_key,
     .cp_key         = cp_key,
     .out_clean      = out_clean,
-    .is_excl_iv     = is_excl_iv,
-    .is_icer        = is_icer,
-    .is_nb_cba      = is_inmb_cba,
-    .is_not_rep     = is_not_rep,
-    .is_combo_cp    = is_combo_cp,
-    .cp_is_h2h      = cp_is_h2h_lgl,
-    .comp_rank      = comp_rank,
-    .hor_yrs        = hor_yrs,
-    .persp_rank     = persp_rank,
-    .persp_sub_rank = persp_sub_rank,
-    .ee_rank        = ee_rank,
-    .out_rank       = out_rank
+    .is_excl_iv       = is_excl_iv,
+    .is_w2_umbrella   = is_w2_umbrella_lgl,
+    .is_w2_fragment   = is_w2_fragment_lgl,
+    .is_w2_ref_iv     = is_w2_ref_iv_lgl,
+    .is_tier_excl     = is_tier_excl_lgl,
+    .is_w2_h2h_abbrev = is_w2_h2h_abbrev_lgl,
+    .is_icer          = is_icer,
+    .is_nb_cba        = is_inmb_cba,
+    .is_not_rep       = is_not_rep,
+    .is_combo_cp      = is_combo_cp,
+    .cp_is_h2h        = cp_is_h2h_lgl,
+    .comp_rank        = comp_rank,
+    .hor_yrs          = hor_yrs,
+    .persp_rank       = persp_rank,
+    .persp_sub_rank   = persp_sub_rank,
+    .ee_rank          = ee_rank,
+    .out_rank         = out_rank
   ) |>
     dplyr::group_by(.data[[".prio_key"]]) |>
     dplyr::mutate(
-      .has_any_icer = any(.data[[".is_icer"]] & !.data[[".is_excl_iv"]]),
+      .has_any_icer = any(.data[[".is_icer"]] & !.data[[".is_tier_excl"]]),
       .same_out_icer = vapply(seq_len(dplyr::n()), function(j) {
         if (!.data[[".is_nb_cba"]][j]) return(FALSE)
         oc <- .data[[".out_clean"]][j]
         if (!nzchar(oc)) return(.data[[".has_any_icer"]][j])
-        any(.data[[".is_icer"]] & !.data[[".is_excl_iv"]] & (.data[[".out_clean"]] == oc | !nzchar(.data[[".out_clean"]])))
+        any(.data[[".is_icer"]] & !.data[[".is_tier_excl"]] & (.data[[".out_clean"]] == oc | !nzchar(.data[[".out_clean"]])))
       }, logical(1L)),
-      In_Priority_Set_lgl = !.data[[".is_excl_iv"]] & !(.data[[".is_nb_cba"]] & .data[[".same_out_icer"]]),
+      In_Priority_Set_lgl = !.data[[".is_tier_excl"]] & !(.data[[".is_nb_cba"]] & .data[[".same_out_icer"]]),
       N_Dropped_Tier2_int = as.integer(sum(!.data[["In_Priority_Set_lgl"]]))
     ) |>
     dplyr::ungroup() |>
     dplyr::group_by(.data[[".comp_key"]]) |>
     dplyr::arrange(
-      .data[[".is_excl_iv"]],
+      .data[[".is_tier_excl"]],
       .data[[".is_not_rep"]],
       dplyr::desc(.data[[".hor_yrs"]]),
       .data[[".persp_rank"]],
@@ -1454,13 +1530,14 @@ add_record_tier_flags_tb <- function(tb,
       .by_group = TRUE
     ) |>
     dplyr::mutate(
-      In_Primary_1perComp_lgl = !.data[[".is_excl_iv"]] & dplyr::row_number() == 1L,
+      In_Primary_1perComp_lgl = !.data[[".is_tier_excl"]] & dplyr::row_number() == 1L,
       N_Dropped_Tier1_int     = as.integer(dplyr::n() - sum(.data[["In_Primary_1perComp_lgl"]]))
     ) |>
     dplyr::ungroup() |>
     dplyr::group_by(.data[[".intv_key"]]) |>
     dplyr::arrange(
-      .data[[".is_excl_iv"]],
+      .data[[".is_tier_excl"]],
+      .data[[".is_w2_h2h_abbrev"]],
       .data[[".is_not_rep"]],
       .data[[".comp_rank"]],
       dplyr::desc(.data[[".hor_yrs"]]),
@@ -1473,21 +1550,26 @@ add_record_tier_flags_tb <- function(tb,
       .by_group = TRUE
     ) |>
     dplyr::mutate(
-      In_Interv_1perInt_lgl = !.data[[".is_excl_iv"]] & dplyr::row_number() == 1L,
+      .has_same_key_non_h2h = any(!.data[[".is_tier_excl"]] & !.data[[".is_not_rep"]] & !.data[[".cp_is_h2h"]]),
+      In_Interv_1perInt_lgl = !.data[[".is_tier_excl"]] & !.data[[".is_w2_h2h_abbrev"]] & dplyr::row_number() == 1L,
       N_Dropped_Tier0_int   = as.integer(dplyr::n() - sum(.data[["In_Interv_1perInt_lgl"]])),
       .kept_cp_key          = dplyr::first(.data[[".cp_key"]]),
       .kept_comp_rank       = dplyr::first(.data[[".comp_rank"]]),
       Drop_Reason_Tier0     = dplyr::case_when(
-        .data[[".is_excl_iv"]]                                                   ~ exclude_reason_1L_chr,
-        .data[["In_Interv_1perInt_lgl"]] & .data[[".cp_is_h2h"]]                 ~ "Kept (head-to-head comparator only)",
-        .data[["In_Interv_1perInt_lgl"]]                                         ~ "Kept",
-        .data[[".cp_key"]] == .data[[".kept_cp_key"]]                            ~ "Dropped: alternate horizon/perspective/metric (same comparator)",
-        .data[[".cp_is_h2h"]]                                                    ~ "Dropped: active head-to-head comparator",
-        .data[[".kept_comp_rank"]] == 1L & .data[[".comp_rank"]] > 1L            ~ "Dropped: secondary to TAU / Standard care",
-        .data[[".kept_comp_rank"]] == 2L & .data[[".comp_rank"]] > 2L            ~ "Dropped: secondary to Waitlist / No treatment",
-        .data[[".is_combo_cp"]]                                                  ~ "Dropped: more complex combination comparator",
-        .data[[".kept_comp_rank"]] == 3L & .data[[".comp_rank"]] == 4L           ~ "Dropped: psychotherapy comparator vs. pharmacotherapy",
-        TRUE                                                                     ~ "Dropped: secondary comparator (tier hierarchy)"
+        .data[[".is_excl_iv"]]                                                    ~ exclude_reason_1L_chr,
+        .data[[".is_w2_umbrella"]]                                                ~ "Excluded: umbrella / overview row (has explicit arm rows)",
+        .data[[".is_w2_fragment"]]                                                ~ "Excluded: malformed fragment label",
+        .data[[".is_w2_ref_iv"]]                                                  ~ "Excluded: control / reference arm as intervention",
+        .data[[".is_w2_h2h_abbrev"]] & !.data[[".has_same_key_non_h2h"]]          ~ "Dropped: active head-to-head comparator (abbreviated arm)",
+        .data[["In_Interv_1perInt_lgl"]] & .data[[".cp_is_h2h"]]                  ~ "Kept (head-to-head comparator only)",
+        .data[["In_Interv_1perInt_lgl"]]                                          ~ "Kept",
+        .data[[".cp_key"]] == .data[[".kept_cp_key"]]                             ~ "Dropped: alternate horizon/perspective/metric (same comparator)",
+        .data[[".cp_is_h2h"]]                                                     ~ "Dropped: active head-to-head comparator",
+        .data[[".kept_comp_rank"]] == 1L & .data[[".comp_rank"]] > 1L             ~ "Dropped: secondary to TAU / Standard care",
+        .data[[".kept_comp_rank"]] == 2L & .data[[".comp_rank"]] > 2L             ~ "Dropped: secondary to Waitlist / No treatment",
+        .data[[".is_combo_cp"]]                                                   ~ "Dropped: more complex combination comparator",
+        .data[[".kept_comp_rank"]] == 3L & .data[[".comp_rank"]] == 4L            ~ "Dropped: psychotherapy comparator vs. pharmacotherapy",
+        TRUE                                                                      ~ "Dropped: secondary comparator (tier hierarchy)"
       )
     ) |>
     dplyr::ungroup() |>

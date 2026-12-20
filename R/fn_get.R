@@ -1,3 +1,21 @@
+#' Identify active-verb dominance phrasing
+#'
+#' Detects active-verb phrases such as "Dominated both intervention" that
+#' indicate dominance over comparators rather than passive domination.
+#'
+#' @param text_chr Character vector of result text strings.
+#' @return Logical vector indicating active-verb dominance.
+#' @export
+get_active_dom_lgl <- function(text_chr) {
+  txt_low_chr <- tolower(dplyr::coalesce(as.character(text_chr), ""))
+  pat_1L_chr <- paste0(
+    "\\bdominated\\s+(?:both|all)(?:\\s+(?:other|competing|remaining))?\\s+",
+    "(?:interventions?|arms?|comparators?|alternatives?|options?|treatments?|",
+    "therap(?:y|ies)|strateg(?:y|ies)|groups?)\\b"
+  )
+  grepl(pat_1L_chr, txt_low_chr, perl = TRUE)
+}
+
 #' Extract Sorted Unique Non-Placeholder Tokens From a Character Vector
 #'
 #' Splits strings on pipe (`|`) or comma (`,`) delimiters, squishes whitespace,
@@ -2317,14 +2335,7 @@ get_numeric_result <- function(text_chr) {
     return(list(status = "Unknown", value = NA_real_, scale = NA_character_))
   }
 
-  status_scan_chr <- text_lower_chr %>%
-    stringr::str_replace_all("\\bnon[-\\s]+dominated\\b", " ") %>%
-    stringr::str_replace_all("\\*\\s*dominated\\s+strateg(?:y|ies)\\b", " ") %>%
-    stringr::str_replace_all(
-      "\\b\\d+(?:\\.\\d+)?\\s*%\\s*(?:chance|prob(?:ability)?(?:\\s+of\\s+(?:being|becoming))?)?\\s*(?:dominant|dominated)\\b",
-      " "
-    ) %>%
-    stringr::str_squish()
+  status_scan_chr <- transform_dom_status_scan_chr(text_lower_chr)
 
   dom_pos  <- stringr::str_locate(status_scan_chr, "\\bdominant\\b")[1L, 1L]
   domd_pos <- stringr::str_locate(status_scan_chr, "\\bdominated\\b")[1L, 1L]
@@ -2957,14 +2968,7 @@ get_result_status <- function(
     return("Unknown")
   }
 
-  status_scan_chr <- text_lower_chr %>%
-    stringr::str_replace_all("\\bnon[-\\s]+dominated\\b", " ") %>%
-    stringr::str_replace_all("\\*\\s*dominated\\s+strateg(?:y|ies)\\b", " ") %>%
-    stringr::str_replace_all(
-      "\\b\\d+(?:\\.\\d+)?\\s*%\\s*(?:chance|prob(?:ability)?(?:\\s+of\\s+(?:being|becoming))?)?\\s*(?:dominant|dominated)\\b",
-      " "
-    ) %>%
-    stringr::str_squish()
+  status_scan_chr <- transform_dom_status_scan_chr(text_lower_chr)
 
   best_status <- NA_character_
   best_pos    <- Inf
@@ -3348,6 +3352,66 @@ get_summary_row_idx_int <- function(x) {
   out[ok] <- suppressWarnings(as.integer(gsub("[^0-9]", "", regmatches(txt, m))))
   out
 }
+
+#' Detect south-west quadrant cost-effectiveness evaluations
+#'
+#' Uses incremental cost and outcome signs when both are available (matching
+#' less costly and less effective evaluations), and falls back to result-text
+#' patterns while ignoring percentage-tagged quadrant probability splits.
+#'
+#' @param text_chr Character vector of result text strings.
+#' @param inc_cost_dbl Optional numeric vector of incremental costs.
+#' @param inc_out_dbl Optional numeric vector of incremental outcomes.
+#' @param sw_flag_lgl Optional existing logical vector of SW-quadrant flags.
+#' @return Logical vector flagging south-west quadrant evaluations.
+#' @export
+get_sw_quadrant_lgl <- function(
+    text_chr,
+    inc_cost_dbl = NULL,
+    inc_out_dbl  = NULL,
+    sw_flag_lgl  = NULL
+) {
+  n_1L_int <- length(text_chr)
+  if (n_1L_int == 0L) return(logical(0L))
+
+  base_lgl <- if (is.null(sw_flag_lgl) || length(sw_flag_lgl) != n_1L_int) {
+    rep(FALSE, n_1L_int)
+  } else {
+    dplyr::coalesce(as.logical(sw_flag_lgl), FALSE)
+  }
+
+  has_dC_lgl <- !is.null(inc_cost_dbl) && length(inc_cost_dbl) == n_1L_int
+  has_dE_lgl <- !is.null(inc_out_dbl)  && length(inc_out_dbl)  == n_1L_int
+  sign_known_lgl <- rep(FALSE, n_1L_int)
+  sign_sw_lgl    <- rep(FALSE, n_1L_int)
+  if (has_dC_lgl && has_dE_lgl) {
+    ic_dbl <- suppressWarnings(as.numeric(inc_cost_dbl))
+    io_dbl <- suppressWarnings(as.numeric(inc_out_dbl))
+    sign_known_lgl <- !is.na(ic_dbl) & !is.na(io_dbl)
+    sign_sw_lgl    <- sign_known_lgl & ic_dbl < 0 & io_dbl < 0
+  }
+
+  txt_low_chr <- tolower(dplyr::coalesce(as.character(text_chr), ""))
+  explicit_lgl <- grepl(
+    "sav(?:e|ed|ing)\\s+per\\s+(?:qaly|daly)\\s+(?:loss|lost)|(?:\\bper\\s+|/)\\s*(?:qaly|daly)\\s+(?:loss|lost)\\b",
+    txt_low_chr,
+    perl = TRUE
+  )
+  pct_split_pat_1L_chr <- paste0(
+    "\\b\\d+(?:\\.\\d+)?\\s*%\\s*(?:prob(?:ability)?\\s+|chance\\s+)?",
+    "(?:of\\s+being\\s+)?(?:in\\s+(?:the\\s+)?)?",
+    "(?:south[-\\s]?west(?:\\s+quadrant)?|less\\s+costly\\s*(?:&|and|,)\\s*less\\s+effective)"
+  )
+  quad_scan_chr <- gsub(pct_split_pat_1L_chr, " ", txt_low_chr, perl = TRUE)
+  quad_lgl <- grepl(
+    "south[-\\s]?west|less\\s+costly.{0,25}less\\s+effective",
+    quad_scan_chr,
+    perl = TRUE
+  )
+
+  base_lgl | sign_sw_lgl | (!sign_known_lgl & (explicit_lgl | quad_lgl))
+}
+
 
 #' Split Multi-Horizon Result Text Into Time-Horizon-Specific Segments
 #'

@@ -197,6 +197,33 @@ transform_cost_outcome_uncertainty_bounds <- function(
     )
 }
 
+#' Sanitise result text for dominant vs dominated status scanning
+#'
+#' Strips non-status mentions (non-dominated, footnote markers, probability
+#' statements) and normalises active-verb dominance phrasing to "dominant".
+#'
+#' @param text_chr Character vector of result text strings.
+#' @return Lowercase squished character vector ready for status matching.
+#' @export
+transform_dom_status_scan_chr <- function(text_chr) {
+  txt_low_chr <- tolower(dplyr::coalesce(as.character(text_chr), ""))
+  act_pat_1L_chr <- paste0(
+    "\\bdominated\\s+(?:both|all)(?:\\s+(?:other|competing|remaining))?\\s+",
+    "(?:interventions?|arms?|comparators?|alternatives?|options?|treatments?|",
+    "therap(?:y|ies)|strateg(?:y|ies)|groups?)\\b"
+  )
+  out_chr <- gsub("\\bnon[-\\s]+dominated\\b", " ", txt_low_chr, perl = TRUE)
+  out_chr <- gsub("\\*\\s*dominated\\s+strateg(?:y|ies)\\b", " ", out_chr, perl = TRUE)
+  out_chr <- gsub(
+    "\\b\\d+(?:\\.\\d+)?\\s*%\\s*(?:chance|prob(?:ability)?(?:\\s+of\\s+(?:being|becoming))?)?\\s*(?:dominant|dominated)\\b",
+    " ",
+    out_chr,
+    perl = TRUE
+  )
+  out_chr <- gsub(act_pat_1L_chr, " dominant ", out_chr, perl = TRUE)
+  stringr::str_squish(out_chr)
+}
+
 #' Transform internal EE_Type_Detail codes into plain reviewer labels
 #' @param x Character vector of `EE_Type_Detail` values.
 #' @return Plain-English label vector.
@@ -3365,6 +3392,71 @@ transform_to_strip_trailing_plus <- function(x) {
     stringr::str_sub(x, 1L, -2L),
     x
   )
+}
+
+#' Transform technical reconciliation triage labels into plain-English reviewer guidance
+#' @description Adds readable `Action Needed By` and `Plain-English Explanation`
+#'   columns to a Tab 9C reconciliation table so reviewers can filter to items
+#'   requiring clinical/summary checks while hiding internal data-import notes.
+#' @param triage_tb Tibble from `reconcile_tagged_ls` (returns unchanged if empty
+#'   or if `Triage_Bucket` / `Owner` columns are not present).
+#' @return `triage_tb` with plain-English columns prepended before technical details.
+#' @export
+transform_triage_plain_english_tb <- function(triage_tb) {
+  if (!is.data.frame(triage_tb) || nrow(triage_tb) == 0L) return(triage_tb)
+  if (!all(c("Triage_Bucket", "Owner") %in% names(triage_tb))) return(triage_tb)
+
+  bkt_raw <- dplyr::coalesce(as.character(triage_tb[["Triage_Bucket"]]), "")
+  own_raw <- dplyr::coalesce(as.character(triage_tb[["Owner"]]), "")
+  bkt_low <- tolower(trimws(bkt_raw))
+  own_low <- tolower(trimws(own_raw))
+
+  action_by_chr <- dplyr::case_when(
+    grepl("review\\s+summary|check\\s+summary", own_low) ~ "Review team (confirm summary count)",
+    grepl("document\\s+rule", own_low)                   ~ "Methods note only (no edit needed)",
+    grepl("upstream", own_low)                           ~ "Data team (import fix - no reviewer action)",
+    grepl("pending|unreviewed|^\\z", own_low, perl = TRUE) ~ "Review team (new / unreviewed difference)",
+    TRUE                                                 ~ "Review team (general check)"
+  )
+
+  plain_chr <- dplyr::case_when(
+    grepl("label-collision", bkt_low) ~
+      "Multiple evaluations in this study shared the same intervention name and were collapsed into one row during automated import.",
+    grepl("unsplit\\s+upstream", bkt_low) ~
+      "Several comparisons were recorded in one spreadsheet cell and have not yet been split into separate rows during import.",
+    grepl("h2h\\s+counted", bkt_low) ~
+      "Head-to-head comparison between two active treatments: counted in the Summary Sheet, excluded by the one-result-per-intervention rule.",
+    grepl("umbrella", bkt_low) & grepl("h2h", bkt_low) ~
+      "A study overview row and a head-to-head comparison were counted alongside individual interventions during automated import.",
+    grepl("umbrella", bkt_low) & grepl("null-arm|ref-arm", bkt_low) ~
+      "A study overview row and a control-vs-control contrast were counted alongside individual interventions during automated import.",
+    grepl("umbrella", bkt_low) & grepl("contrast\\s+split", bkt_low) ~
+      "A study overview row was counted during import, and a multi-comparator study may need its Summary Sheet count confirmed.",
+    grepl("umbrella|perspective-fragment", bkt_low) ~
+      "A study-level overview description row was accidentally counted as an extra evaluation during automated import.",
+    grepl("h2h\\s+leak", bkt_low) ~
+      "A head-to-head comparison used an abbreviated arm name and was not automatically filtered out.",
+    grepl("reference-arm", bkt_low) ~
+      "A contrast between two usual-care/control arms was counted as an active intervention during automated import.",
+    grepl("summary\\s+under-count", bkt_low) ~
+      "The Extended Sheet lists more comparisons for this study than were tallied in the Summary Sheet - please confirm the intended count.",
+    grepl("subgroup|preference-match", bkt_low) ~
+      "Subgroup or preference-matched comparisons appear as separate rows in the Extended Sheet; confirm whether they should be counted separately.",
+    grepl("pairwise\\s+sequential", bkt_low) ~
+      "Sequential treatment contrasts appear as separate rows in the Extended Sheet; confirm how many belong in the Summary Sheet count.",
+    grepl("pooled\\s+2\\s+trials", bkt_low) ~
+      "Two pooled trials appear separately in the Extended Sheet; confirm whether the Summary Sheet intended one combined count or two.",
+    grepl("unreviewed|new\\s+diff|^\\z", bkt_low, perl = TRUE) ~
+      "Difference not yet classified - check the Summary Sheet count against the Extended Sheet rows for this study.",
+    TRUE ~ bkt_raw
+  )
+
+  triage_tb |>
+    dplyr::mutate(
+      `Action Needed By`          = action_by_chr,
+      `Plain-English Explanation` = plain_chr
+    ) |>
+    dplyr::relocate("Action Needed By", "Plain-English Explanation", .before = "Triage_Bucket")
 }
 
 #' Transform CE verdict codes into consistent plain labels
