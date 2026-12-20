@@ -20,19 +20,59 @@ columns.
   Cost-Effectiveness Menu
 - [`add_intervention_descriptions_tb()`](https://ready4-dev.github.io/compendium/reference/add_intervention_descriptions_tb.md)
   : Attach Cleaned Intervention Descriptions From Source Tables
+- [`add_manuscript_triage_tb()`](https://ready4-dev.github.io/compendium/reference/add_manuscript_triage_tb.md)
+  : Add optional snapshot triage annotations onto a reconciliation diff
+  tibble
 - [`add_nominations_to_menu_tb()`](https://ready4-dev.github.io/compendium/reference/add_nominations_to_menu_tb.md)
   : Integrate Stakeholder Nominations Into the Integrated Menu Table
+- [`add_official_ce_qa_tb()`](https://ready4-dev.github.io/compendium/reference/add_official_ce_qa_tb.md)
+  : Add automated CE verdict QA and plain-English reviewer explanations
+  (fully parameterised)
 - [`add_prefix_text()`](https://ready4-dev.github.io/compendium/reference/add_prefix_text.md)
   : Prepend a Prefix String Unless Already Present
+- [`add_record_tier_flags_tb()`](https://ready4-dev.github.io/compendium/reference/add_record_tier_flags_tb.md)
+  : Add 4-tier record-set flags, configurable scope exclusions, and
+  dropped-result counts
 - [`add_study_classifications()`](https://ready4-dev.github.io/compendium/reference/add_study_classifications.md)
   : Attach Study Classification Metadata Using Intervention Token
   Similarity
+
+## Assert
+
+Functions that verify required conditions are met (to be used within
+other functions).
+
+- [`assert_external_output_dir()`](https://ready4-dev.github.io/compendium/reference/assert_external_output_dir.md)
+  : Assert output directory exists and (optionally) sits outside a
+  protected directory
+- [`assert_html_review_deps()`](https://ready4-dev.github.io/compendium/reference/assert_html_review_deps.md)
+  : Assert required packages and Pandoc availability for standalone HTML
+  rendering
+
+## Calculate numeric values
+
+Functions that perform numeric calculations.
+
+- [`calculate_confusion_mat_ls()`](https://ready4-dev.github.io/compendium/reference/calculate_confusion_mat_ls.md)
+  : Calculate Reviewer Verdict vs. Auto Verdict confusion matrix counts
+- [`calculate_horizon_yrs_dbl()`](https://ready4-dev.github.io/compendium/reference/calculate_horizon_yrs_dbl.md)
+  : Calculate comparable time horizon in years for hierarchy ranking
+- [`calculate_med_only_arm_lgl()`](https://ready4-dev.github.io/compendium/reference/calculate_med_only_arm_lgl.md)
+  : Calculate whether an arm label represents standalone
+  pharmacotherapy/medication only
+- [`calculate_persp_rank_int()`](https://ready4-dev.github.io/compendium/reference/calculate_persp_rank_int.md)
+  : Calculate numeric perspective priority rank from a configurable
+  preference sequence
+- [`calculate_scope_row_tb()`](https://ready4-dev.github.io/compendium/reference/calculate_scope_row_tb.md)
+  : Calculate one summary row for the Overview scope breakdown table
 
 ## Retrieve and Parse Components
 
 Low-level parsers and lookup getters for costs, outcomes, CIs, and
 currencies.
 
+- [`get_active_dom_lgl()`](https://ready4-dev.github.io/compendium/reference/get_active_dom_lgl.md)
+  : Identify active-verb dominance phrasing
 - [`get_active_tokens_chr()`](https://ready4-dev.github.io/compendium/reference/get_active_tokens_chr.md)
   : Extract Sorted Unique Non-Placeholder Tokens From a Character Vector
 - [`get_base_menu_codes_chr()`](https://ready4-dev.github.io/compendium/reference/get_base_menu_codes_chr.md)
@@ -59,6 +99,8 @@ currencies.
 - [`get_clean_temporal_segment()`](https://ready4-dev.github.io/compendium/reference/get_clean_temporal_segment.md)
   : Clean Trailing Semicolons and Whitespace From Temporal Result
   Segments
+- [`get_cohort_obj()`](https://ready4-dev.github.io/compendium/reference/get_cohort_obj.md)
+  : Get a cohort object from the global environment or an RDS lock file
 - [`get_col_or_na()`](https://ready4-dev.github.io/compendium/reference/get_col_or_na.md)
   : Extract a Typed Column or Return Typed Missing Defaults
 - [`get_comparison_components()`](https://ready4-dev.github.io/compendium/reference/get_comparison_components.md)
@@ -84,6 +126,8 @@ currencies.
   Results
 - [`get_first_col_chr()`](https://ready4-dev.github.io/compendium/reference/get_first_col_chr.md)
   : Return the First Matching Column Name Present in a Table
+- [`get_first_nonblank_chr()`](https://ready4-dev.github.io/compendium/reference/get_first_nonblank_chr.md)
+  : Get first non-missing, non-blank element of a character vector
 - [`get_high_quality_lgl()`](https://ready4-dev.github.io/compendium/reference/get_high_quality_lgl.md)
   : Identify High-Quality Study Ratings
 - [`get_int_or_na()`](https://ready4-dev.github.io/compendium/reference/get_int_or_na.md)
@@ -103,6 +147,8 @@ currencies.
   Text
 - [`get_normalized_horizon()`](https://ready4-dev.github.io/compendium/reference/get_normalized_horizon.md)
   : Map a Raw Time Horizon Label to Its Canonical Form
+- [`get_numbered_entries_chr()`](https://ready4-dev.github.io/compendium/reference/get_numbered_entries_chr.md)
+  : Get numbered entries parsed from a summary-sheet cell
 - [`get_numeric_result()`](https://ready4-dev.github.io/compendium/reference/get_numeric_result.md)
   : Parse Status, Unscaled Numeric Value, and Scale Unit From Result
   Text
@@ -132,12 +178,27 @@ currencies.
   : Extract Leading Intervention Label Before the First Colon
 - [`get_result_status()`](https://ready4-dev.github.io/compendium/reference/get_result_status.md)
   : Classify Qualitative or Numeric Status of a Result String
+- [`get_safe_col_chr()`](https://ready4-dev.github.io/compendium/reference/get_safe_col_chr.md)
+  : Get a character column safely from a tibble, returning fallback if
+  absent
+- [`get_safe_col_num()`](https://ready4-dev.github.io/compendium/reference/get_safe_col_num.md)
+  : Get a numeric column safely from a tibble, returning NA if absent
+- [`get_source_context_tb()`](https://ready4-dev.github.io/compendium/reference/get_source_context_tb.md)
+  : Get original summary cell extracts and source Author_Year from a
+  cohort list or visual_compare_tb
 - [`get_statistic_blocks()`](https://ready4-dev.github.io/compendium/reference/get_statistic_blocks.md)
   : Segment Result Text Into Typed Statistic Blocks
+- [`get_study_author_year_tb()`](https://ready4-dev.github.io/compendium/reference/get_study_author_year_tb.md)
+  : Get canonical one-row-per-study Author / Year lookup (preserving
+  metadata vs. source strings)
 - [`get_study_perspective_blocks()`](https://ready4-dev.github.io/compendium/reference/get_study_perspective_blocks.md)
   : Expand and Normalize Delimited Study Perspective Strings
 - [`get_summary_ce_result_cols()`](https://ready4-dev.github.io/compendium/reference/get_summary_ce_result_cols.md)
   : Identify Cost-Effectiveness Result Columns in a Summary Table
+- [`get_summary_row_idx_int()`](https://ready4-dev.github.io/compendium/reference/get_summary_row_idx_int.md)
+  : Get summary-sheet row indices from Sheet Row display labels
+- [`get_sw_quadrant_lgl()`](https://ready4-dev.github.io/compendium/reference/get_sw_quadrant_lgl.md)
+  : Detect south-west quadrant cost-effectiveness evaluations
 - [`get_temporal_results()`](https://ready4-dev.github.io/compendium/reference/get_temporal_results.md)
   : Split Multi-Horizon Result Text Into Time-Horizon-Specific Segments
 - [`get_uncertainty_bounds_from_text()`](https://ready4-dev.github.io/compendium/reference/get_uncertainty_bounds_from_text.md)
@@ -157,152 +218,324 @@ currencies.
   : Remove a Trailing Parenthetical Time Horizon Suffix From a Result
   Segment
 
+## Knit markdown
+
+Functions that render documents from Rmarkdown.
+
+- [`knit_cohort_review_html()`](https://ready4-dev.github.io/compendium/reference/knit_cohort_review_html.md)
+  : Knit a cohort report bundle to a self-contained HTML file
+
 ## Make Pipeline Objects and Tables
 
 Constructors for configs, ontologies, stage outputs, audit tables, and
 DT widgets.
 
+- [`make_active_disagreement_ls()`](https://ready4-dev.github.io/compendium/reference/make_active_disagreement_ls.md)
+  : Make an active-disagreement summary comparing Review Team vs.
+  Automated Rule verdicts
+
 - [`make_active_menu_codebook_tb()`](https://ready4-dev.github.io/compendium/reference/make_active_menu_codebook_tb.md)
   : Build Active Intervention Menu Codebook Table
+
 - [`make_algo_reviewer_diff_tb()`](https://ready4-dev.github.io/compendium/reference/make_algo_reviewer_diff_tb.md)
   : Flag active algorithm vs. reviewer contradictions (Report 2)
+
 - [`make_all_pf_summaries_ls()`](https://ready4-dev.github.io/compendium/reference/make_all_pf_summaries_ls.md)
   : Build All Prevention First Summary Tables
+
 - [`make_alpha_footnote_labels_chr()`](https://ready4-dev.github.io/compendium/reference/make_alpha_footnote_labels_chr.md)
   : Generate Alphabetic Footnote Markers
+
+- [`make_ce_check_tb()`](https://ready4-dev.github.io/compendium/reference/make_ce_check_tb.md)
+  : Make Tab 4 CE Assessment Check table
+
 - [`make_ce_classification_summary_tb()`](https://ready4-dev.github.io/compendium/reference/make_ce_classification_summary_tb.md)
   : Summarise Cost-Effectiveness Classifications
+
 - [`make_ce_ready_input_tb()`](https://ready4-dev.github.io/compendium/reference/make_ce_ready_input_tb.md)
   : Prepare Harmonised Data for Cost-Effectiveness Classification
+
 - [`make_ce_source_comparison_tb()`](https://ready4-dev.github.io/compendium/reference/make_ce_source_comparison_tb.md)
   : Compare Summary and Extended Cost-Effectiveness Results
+
 - [`make_ce_summary_tb()`](https://ready4-dev.github.io/compendium/reference/make_ce_summary_tb.md)
   : Build High-Level Cost-Effectiveness Summary Table
+
+- [`make_change_history_tb()`](https://ready4-dev.github.io/compendium/reference/make_change_history_tb.md)
+  : Make unified change-history audit table by diffing current vs. prior
+  locked classified_tb
+
 - [`make_clean_class_meta_tb()`](https://ready4-dev.github.io/compendium/reference/make_clean_class_meta_tb.md)
   : Clean Study Classification Metadata Table
+
 - [`make_clean_inter_txt()`](https://ready4-dev.github.io/compendium/reference/make_clean_inter_txt.md)
   : Clean Intervention Description Strings
+
+- [`make_cm_switcher_html()`](https://ready4-dev.github.io/compendium/reference/make_cm_switcher_html.md)
+  : Make tier switcher pill bar for Overview confusion-matrix heatmaps
+
 - [`make_cohort_ce_results_ls()`](https://ready4-dev.github.io/compendium/reference/make_cohort_ce_results_ls.md)
   : Build Cohort Cost-Effectiveness Results Bundle
+
+- [`make_cohort_manuscript_ls()`](https://ready4-dev.github.io/compendium/reference/make_cohort_manuscript_ls.md)
+  :
+
+  Make the manuscript-summary audit bundle stored inside
+  `report_ls[["manuscript_ls"]]`
+
+- [`make_cohort_report_ls()`](https://ready4-dev.github.io/compendium/reference/make_cohort_report_ls.md)
+  : Make a cohort validation report bundle
+
+- [`make_confusion_heatmap_html()`](https://ready4-dev.github.io/compendium/reference/make_confusion_heatmap_html.md)
+  : Make Reviewer Verdict vs. Auto Verdict confusion-matrix heatmap HTML
+
+- [`make_currency_conv_ls()`](https://ready4-dev.github.io/compendium/reference/make_currency_conv_ls.md)
+  : Make currency-conversion, sheet-mismatch, and review-gate audit
+  bundle
+
+- [`make_data_input_issues_tb()`](https://ready4-dev.github.io/compendium/reference/make_data_input_issues_tb.md)
+  : Make unified Data Input Issues queue (library-ready; accepts
+  optional manual notes)
+
 - [`make_data_qa_flags_tb()`](https://ready4-dev.github.io/compendium/reference/make_data_qa_flags_tb.md)
   : Run objective data & extraction QA checks for Report 2
+
 - [`make_eag_menu_bundle_ls()`](https://ready4-dev.github.io/compendium/reference/make_eag_menu_bundle_ls.md)
   : Build Evidence Advisory Group Menu Bundle
+
 - [`make_eag_pipeline_paths_ls()`](https://ready4-dev.github.io/compendium/reference/make_eag_pipeline_paths_ls.md)
   : Build EAG Pipeline File Paths Configuration
+
 - [`make_ee_type_filter_ls()`](https://ready4-dev.github.io/compendium/reference/make_ee_type_filter_ls.md)
   : Split a classified cohort tibble using per-comparison EE-type
   exclusivity
+
 - [`make_effectiveness_dist_tb()`](https://ready4-dev.github.io/compendium/reference/make_effectiveness_dist_tb.md)
   : Build Effectiveness Distribution Summary Table
+
 - [`make_export_catalogue_tb()`](https://ready4-dev.github.io/compendium/reference/make_export_catalogue_tb.md)
   : Build Export Catalogue Table
+
 - [`make_extracted_vs_source_tb()`](https://ready4-dev.github.io/compendium/reference/make_extracted_vs_source_tb.md)
   : Build Extracted Versus Source Comparison Table
+
 - [`make_extraction_results_ls()`](https://ready4-dev.github.io/compendium/reference/make_extraction_results_ls.md)
   : Run Stage 2 Cost and Outcome Extraction Pipeline
+
 - [`make_formatted_n_pct()`](https://ready4-dev.github.io/compendium/reference/make_formatted_n_pct.md)
   : Format Count and Percentage Strings
+
+- [`make_full_reference_tb()`](https://ready4-dev.github.io/compendium/reference/make_full_reference_tb.md)
+  : Make Tab 8 Full Reference Dataset table
+
 - [`make_grain_conflict_audit()`](https://ready4-dev.github.io/compendium/reference/make_grain_conflict_audit.md)
   : Audit Primary Grain Duplicate Conflicts
+
 - [`make_grouped_ce_summary_tb()`](https://ready4-dev.github.io/compendium/reference/make_grouped_ce_summary_tb.md)
   : Build Grouped Cost-Effectiveness Summary Table
+
 - [`make_he_extraction_ontology_ls()`](https://ready4-dev.github.io/compendium/reference/make_he_extraction_ontology_ls.md)
   : Build Stage 2 Extraction and QA Ontology
+
 - [`make_he_input_contract_ls()`](https://ready4-dev.github.io/compendium/reference/make_he_input_contract_ls.md)
   : Build Input Sheet Schema Contract
+
 - [`make_he_pipeline_config_ls()`](https://ready4-dev.github.io/compendium/reference/make_he_pipeline_config_ls.md)
   : Build Health-Economic Pipeline Configuration
+
 - [`make_he_pipeline_results_ls()`](https://ready4-dev.github.io/compendium/reference/make_he_pipeline_results_ls.md)
   : Run End-to-End Health-Economic Harmonisation Pipeline
+
 - [`make_he_qa_audit_tb()`](https://ready4-dev.github.io/compendium/reference/make_he_qa_audit_tb.md)
   : Audit Stage 2 Extracted Bounds and Consistency
+
+- [`make_header_tips_ls()`](https://ready4-dev.github.io/compendium/reference/make_header_tips_ls.md)
+  : Make dynamic column-header tooltip dictionary aligned with report
+  parameters
+
 - [`make_hq_divergence_pf_tb()`](https://ready4-dev.github.io/compendium/reference/make_hq_divergence_pf_tb.md)
   : Build Australian vs. International Divergence Table
+
 - [`make_inflation_audit_ls()`](https://ready4-dev.github.io/compendium/reference/make_inflation_audit_ls.md)
   : Audit Prior Inflation and Currency Adjustments
+
 - [`make_input_lineage_diff_tb()`](https://ready4-dev.github.io/compendium/reference/make_input_lineage_diff_tb.md)
   : Diff two workbook snapshots for Report 1 (Input Lineage)
+
+- [`make_interv_dropped_tb()`](https://ready4-dev.github.io/compendium/reference/make_interv_dropped_tb.md)
+  : Make Tab 5B Audited Comparator Drops & Out-of-Scope Exclusions table
+
 - [`make_intervention_menu_tb()`](https://ready4-dev.github.io/compendium/reference/make_intervention_menu_tb.md)
   : Build Standardised Intervention Menu Table
+
 - [`make_intl_qa_audit_ls()`](https://ready4-dev.github.io/compendium/reference/make_intl_qa_audit_ls.md)
   : Run International Cohort QA Audit
+
 - [`make_joined_catalogue_tb()`](https://ready4-dev.github.io/compendium/reference/make_joined_catalogue_tb.md)
   : Build Joined Master and Study Metadata Catalogue
+
+- [`make_kpi_cards_html()`](https://ready4-dev.github.io/compendium/reference/make_kpi_cards_html.md)
+  : Make responsive KPI card strip HTML
+
 - [`make_landscape_ref_docx()`](https://ready4-dev.github.io/compendium/reference/make_landscape_ref_docx.md)
   : Generate Landscape Word Reference Document
+
 - [`make_macro_index_tb()`](https://ready4-dev.github.io/compendium/reference/make_macro_index_tb.md)
   : Build Country-Year Macroeconomic Price and PPP Index Table
+
+- [`make_manuscript_mirror_ls()`](https://ready4-dev.github.io/compendium/reference/make_manuscript_mirror_ls.md)
+  : Build an exact manuscript-style Interventions x Delivery Settings
+  table from the summary sheet
+
+- [`make_manuscript_reconciliation_ls()`](https://ready4-dev.github.io/compendium/reference/make_manuscript_reconciliation_ls.md)
+  : Make a row-level reconciliation bundle comparing the summary mirror
+  against a pipeline tier
+
+- [`make_manuscript_snapshot_ls()`](https://ready4-dev.github.io/compendium/reference/make_manuscript_snapshot_ls.md)
+  : Compare a live make_manuscript_mirror_ls() table against a
+  reviewer-built manuscript snapshot
+
+- [`make_manuscript_summary_notes_ls()`](https://ready4-dev.github.io/compendium/reference/make_manuscript_summary_notes_ls.md)
+  : Make a classified watchlist from summary-sheet note, scope, and
+  validity columns
+
+- [`make_manuscript_table_html()`](https://ready4-dev.github.io/compendium/reference/make_manuscript_table_html.md)
+  :
+
+  Make a publication-style HTML manuscript table from
+  [`make_manuscript_mirror_ls()`](https://ready4-dev.github.io/compendium/reference/make_manuscript_mirror_ls.md)
+  output
+
 - [`make_match_to_ext_bounds()`](https://ready4-dev.github.io/compendium/reference/make_match_to_ext_bounds.md)
   : Match Master Evaluations to Extended Cost or Outcome Bounds
+
 - [`make_new_data_diagnostics_ls()`](https://ready4-dev.github.io/compendium/reference/make_new_data_diagnostics_ls.md)
   : Build New Data Cut Diagnostic Bundle
+
 - [`make_nominations_dist_tb()`](https://ready4-dev.github.io/compendium/reference/make_nominations_dist_tb.md)
   : Build Nominations Distribution Summary Table
+
 - [`make_non_aus_intl_tb()`](https://ready4-dev.github.io/compendium/reference/make_non_aus_intl_tb.md)
   : Filter Non-Australian International Comparisons
+
+- [`make_overlap_review_tb()`](https://ready4-dev.github.io/compendium/reference/make_overlap_review_tb.md)
+  : Make Tab 5A Overlapping Metrics Review table (INMB/CBA rows dropped
+  where ICER exists)
+
 - [`make_override_audit_tb()`](https://ready4-dev.github.io/compendium/reference/make_override_audit_tb.md)
   : Audit qa_overrides_37_tb against visual_compare_tb for silent misses
   (Report 1)
+
 - [`make_paper_conversion_tb()`](https://ready4-dev.github.io/compendium/reference/make_paper_conversion_tb.md)
   : Compute Paper-Level PPP and CPI Conversion Factors
+
 - [`make_paper_metadata_tb()`](https://ready4-dev.github.io/compendium/reference/make_paper_metadata_tb.md)
   : Build Deduplicated Paper-Level Metadata Table
+
 - [`make_pf_summary_level_tb()`](https://ready4-dev.github.io/compendium/reference/make_pf_summary_level_tb.md)
   : Build Prevention First Summary Table at Specified Grouping Level
+
+- [`make_pill_filter_bar_html()`](https://ready4-dev.github.io/compendium/reference/make_pill_filter_bar_html.md)
+  : Make quick-filter pill bar targeting any column by header name
+
+- [`make_plain_english_tab_guide_html()`](https://ready4-dev.github.io/compendium/reference/make_plain_english_tab_guide_html.md)
+  : Make a plain-English reviewer orientation callout card for HTML
+  report tabs
+
 - [`make_policy_grid_ls()`](https://ready4-dev.github.io/compendium/reference/make_policy_grid_ls.md)
   : Build Report 3 Policy Sensitivity Envelope from cached cohorts
+
 - [`make_pooled_ce_analysis_ls()`](https://ready4-dev.github.io/compendium/reference/make_pooled_ce_analysis_ls.md)
   : Run Pooled Cost-Effectiveness Synthesis Pipeline
+
 - [`make_ppp_cpi_harmonised_ls()`](https://ready4-dev.github.io/compendium/reference/make_ppp_cpi_harmonised_ls.md)
   : Harmonise Costs and Cost-Effectiveness Estimates via PPP and CPI
+
 - [`make_reporting_master_tb()`](https://ready4-dev.github.io/compendium/reference/make_reporting_master_tb.md)
   : Assemble Clean Stage 1 Reporting Master Table
+
 - [`make_result_classification()`](https://ready4-dev.github.io/compendium/reference/make_result_classification.md)
   : Classify Raw Cost-Effectiveness Result Labels
+
+- [`make_reviewer_assets_html()`](https://ready4-dev.github.io/compendium/reference/make_reviewer_assets_html.md)
+  : Make self-contained CSS, modal markup, and JS helpers for standalone
+  HTML reports
+
+- [`make_reviewer_dt()`](https://ready4-dev.github.io/compendium/reference/make_reviewer_dt.md)
+  : Make standardised, standalone-safe reviewer DataTable with JSON
+  tooltips, badges & modal previews
+
 - [`make_reviewer_guide_html()`](https://ready4-dev.github.io/compendium/reference/make_reviewer_guide_html.md)
   : Build Interactive HTML Reviewer Guide Header
+
+- [`make_reviewer_rmd_chr()`](https://ready4-dev.github.io/compendium/reference/make_reviewer_rmd_chr.md)
+  : Generate standalone R Markdown source lines for a cohort validation
+  report
+
 - [`make_row_footnote_labels_chr()`](https://ready4-dev.github.io/compendium/reference/make_row_footnote_labels_chr.md)
   : Build Row-Level Footnote Marker Strings
+
 - [`make_scaled_numeric_values()`](https://ready4-dev.github.io/compendium/reference/make_scaled_numeric_values.md)
   : Apply Unit Scale Multipliers to Numeric Values
+
 - [`make_sec_a_ce_chr()`](https://ready4-dev.github.io/compendium/reference/make_sec_a_ce_chr.md)
   : Apply Section A Dominant and Dominated Classification Rules
+
 - [`make_sec_b_ce_chr()`](https://ready4-dev.github.io/compendium/reference/make_sec_b_ce_chr.md)
   : Apply Section B Threshold-Free Classification Rules
+
 - [`make_sec_c_ce_chr()`](https://ready4-dev.github.io/compendium/reference/make_sec_c_ce_chr.md)
   : Apply Section C Non-Inferiority and Cost-Minimisation Rules
+
 - [`make_sec_d_ce_chr()`](https://ready4-dev.github.io/compendium/reference/make_sec_d_ce_chr.md)
   : Apply Section D Willingness-to-Pay Threshold Classification Rules
+
 - [`make_side_by_side_pf_tb()`](https://ready4-dev.github.io/compendium/reference/make_side_by_side_pf_tb.md)
   : Build Side-by-Side Cohort Comparison Table
+
 - [`make_stage1_master_ls()`](https://ready4-dev.github.io/compendium/reference/make_stage1_master_ls.md)
   : Assemble Stage 1 Master Evaluation Bundle
+
 - [`make_stage1_ontology_ls()`](https://ready4-dev.github.io/compendium/reference/make_stage1_ontology_ls.md)
   : Build Stage 1 Parsing and Normalisation Ontology
+
 - [`make_stage1_triage_ls()`](https://ready4-dev.github.io/compendium/reference/make_stage1_triage_ls.md)
   : Build Stage 1 Diagnostic Triage Bundle
+
 - [`make_stage_attrition_tb()`](https://ready4-dev.github.io/compendium/reference/make_stage_attrition_tb.md)
   : Track row attrition from visual_compare_tb to classified_tb (Report
   1)
+
 - [`make_study_meta_tb()`](https://ready4-dev.github.io/compendium/reference/make_study_meta_tb.md)
   : Resolve Study-Level Currency and Price Year Metadata
+
 - [`make_styled_9col_tb()`](https://ready4-dev.github.io/compendium/reference/make_styled_9col_tb.md)
   : Build Styled 9-Column Summary Table
+
 - [`make_styled_html_tb()`](https://ready4-dev.github.io/compendium/reference/make_styled_html_tb.md)
   : Build Styled HTML Catalogue Table
+
 - [`make_summary_dt()`](https://ready4-dev.github.io/compendium/reference/make_summary_dt.md)
   : Build Interactive Summary DataTable Widget
+
 - [`make_summary_of_extra_col()`](https://ready4-dev.github.io/compendium/reference/make_summary_of_extra_col.md)
   : Summarise Unique Values in an Auxiliary Vector
+
+- [`make_tier_filter_bar_html()`](https://ready4-dev.github.io/compendium/reference/make_tier_filter_bar_html.md)
+  : Make 4-tier record-set filter bar synced to a DataTables widget
+
 - [`make_unmatched_ext_audit_tb()`](https://ready4-dev.github.io/compendium/reference/make_unmatched_ext_audit_tb.md)
   : Audit Unmatched Extended Cost and Outcome Candidates
+
 - [`make_vc_pipeline_config_ls()`](https://ready4-dev.github.io/compendium/reference/make_vc_pipeline_config_ls.md)
   : Build Visual-Comparison Pipeline Configuration
+
 - [`make_visual_compare_dt()`](https://ready4-dev.github.io/compendium/reference/make_visual_compare_dt.md)
   : Build Interactive Visual-Comparison DataTable Widget
+
 - [`make_visual_compare_tb()`](https://ready4-dev.github.io/compendium/reference/make_visual_compare_tb.md)
   : Build Row-Level Visual Comparison Table
+
 - [`make_warning_flagged_candidates_tb()`](https://ready4-dev.github.io/compendium/reference/make_warning_flagged_candidates_tb.md)
   : Extract Warning-Flagged Candidate Rows
 
@@ -314,6 +547,9 @@ Console inspection helpers for paper-level audit triage.
   : Print an EE-type deduplication audit summary to console
 - [`print_paper()`](https://ready4-dev.github.io/compendium/reference/print_paper.md)
   : Print Full Diagnostic Audit Trace for a Single Paper
+- [`print_validation_summary()`](https://ready4-dev.github.io/compendium/reference/print_validation_summary.md)
+  : Print concise console summary (filename only; full paths redacted
+  for public-repo safety)
 
 ## Read Raw Inputs
 
@@ -323,20 +559,64 @@ Functions for ingesting source workbooks and override files.
   : Read Raw EAG Workbooks, Classifications, Effectiveness Reviews, and
   Overrides
 
+## Remove data
+
+Functions that remove information from objects loaded in memory.
+
 ## Transform and Normalise Data
 
 Text expansion, taxonomy harmonisation, unit deduplication, and override
 application.
 
+- [`transform_arm_base_chr()`](https://ready4-dev.github.io/compendium/reference/transform_arm_base_chr.md)
+  : Transform arm label to canonical matching base (strips parenthetical
+  notes)
+
 - [`transform_aus_inter_descriptions()`](https://ready4-dev.github.io/compendium/reference/transform_aus_inter_descriptions.md)
   : Classify Australian Intervention Descriptions Into Standardized
   Categories
 
+- [`transform_ce_token_bucket_chr()`](https://ready4-dev.github.io/compendium/reference/transform_ce_token_bucket_chr.md)
+  : Transform raw cost-effectiveness text tokens into the 4 manuscript
+  buckets
+
+- [`transform_clean_text_chr()`](https://ready4-dev.github.io/compendium/reference/transform_clean_text_chr.md)
+  : Transform messy line breaks and excess whitespace into readable
+  single-line text
+
+- [`transform_comparison_chr()`](https://ready4-dev.github.io/compendium/reference/transform_comparison_chr.md)
+  : Transform intervention and comparator into one concise comparison
+  label
+
 - [`transform_cost_outcome_uncertainty_bounds()`](https://ready4-dev.github.io/compendium/reference/transform_cost_outcome_uncertainty_bounds.md)
   : Parse Incremental Cost and Outcome Uncertainty Bounds From Text
 
+- [`transform_dom_status_scan_chr()`](https://ready4-dev.github.io/compendium/reference/transform_dom_status_scan_chr.md)
+  : Sanitise result text for dominant vs dominated status scanning
+
+- [`transform_ee_label_chr()`](https://ready4-dev.github.io/compendium/reference/transform_ee_label_chr.md)
+  : Transform internal EE_Type_Detail codes into plain reviewer labels
+
+- [`transform_extract_text_chr()`](https://ready4-dev.github.io/compendium/reference/transform_extract_text_chr.md)
+  : Transform multi-block raw summary extracts into scannable plain text
+  with block breaks
+
+- [`transform_fmt_amt_chr()`](https://ready4-dev.github.io/compendium/reference/transform_fmt_amt_chr.md)
+  : Transform monetary/numeric values to clean comma-formatted display
+  text
+
+- [`transform_fmt_num_chr()`](https://ready4-dev.github.io/compendium/reference/transform_fmt_num_chr.md)
+  : Transform a numeric vector to rounded character or dash when missing
+
 - [`transform_horizon_key_chr()`](https://ready4-dev.github.io/compendium/reference/transform_horizon_key_chr.md)
   : Normalise time-horizon strings for comparison-key matching
+
+- [`transform_horizon_safe_chr()`](https://ready4-dev.github.io/compendium/reference/transform_horizon_safe_chr.md)
+  : Transform time-horizon text into a normalised comparison key
+
+- [`transform_interv_lbl_chr()`](https://ready4-dev.github.io/compendium/reference/transform_interv_lbl_chr.md)
+  : Transform raw intervention labels into standardised manuscript
+  categories
 
 - [`transform_master_uncertainty_bounds()`](https://ready4-dev.github.io/compendium/reference/transform_master_uncertainty_bounds.md)
   :
@@ -346,8 +626,23 @@ application.
 - [`transform_master_with_ext_cost_outcome_ci()`](https://ready4-dev.github.io/compendium/reference/transform_master_with_ext_cost_outcome_ci.md)
   : Enrich Master Evaluations With Extended Cost, Outcome, and CE Bounds
 
+- [`transform_outcome_metric_chr()`](https://ready4-dev.github.io/compendium/reference/transform_outcome_metric_chr.md)
+  : Transform outcome measure and statistic into one concise reviewer
+  label
+
+- [`transform_reviewer_base_tb()`](https://ready4-dev.github.io/compendium/reference/transform_reviewer_base_tb.md)
+  : Transform tagged cohort tibble into a unified 1:1 reviewer base
+  tibble
+
 - [`transform_reviewer_ce()`](https://ready4-dev.github.io/compendium/reference/transform_reviewer_ce.md)
   : Normalize Multi-Line or Numbered Reviewer Cost-Effectiveness Labels
+
+- [`transform_row_key_tb()`](https://ready4-dev.github.io/compendium/reference/transform_row_key_tb.md)
+  : Transform a tibble by attaching compact duplicate-safe row keys
+
+- [`transform_setting_lbl_chr()`](https://ready4-dev.github.io/compendium/reference/transform_setting_lbl_chr.md)
+  : Transform raw delivery-setting labels into standardised display
+  categories
 
 - [`transform_single_reviewer_ce_chr()`](https://ready4-dev.github.io/compendium/reference/transform_single_reviewer_ce_chr.md)
   : Normalize a Single Reviewer Cost-Effectiveness Judgment String
@@ -520,6 +815,13 @@ application.
 
   Strip Trailing `"+"` Suffix From Intervention or Disorder Codes
 
+- [`transform_triage_plain_english_tb()`](https://ready4-dev.github.io/compendium/reference/transform_triage_plain_english_tb.md)
+  : Transform technical reconciliation triage labels into plain-English
+  reviewer guidance
+
+- [`transform_verdict_label_chr()`](https://ready4-dev.github.io/compendium/reference/transform_verdict_label_chr.md)
+  : Transform CE verdict codes into consistent plain labels
+
 - [`transform_with_he_qa_overrides()`](https://ready4-dev.github.io/compendium/reference/transform_with_he_qa_overrides.md)
   : Apply Manual Field-Level Quality Assurance Overrides to the Master
   Table
@@ -608,6 +910,9 @@ menus.
 - [`write_rds_bundle()`](https://ready4-dev.github.io/compendium/reference/write_rds_bundle.md)
   : Save an R Object Bundle to RDS Creating Parent Directories
   Automatically
+- [`write_validation_report_html()`](https://ready4-dev.github.io/compendium/reference/write_validation_report_html.md)
+  : Build and export one standalone HTML validation report
+  (library-ready entry point)
 - [`write_validation_workbook()`](https://ready4-dev.github.io/compendium/reference/write_validation_workbook.md)
   : Export Reports 1-3 as a reviewer-ready Excel action log
 - [`write_vc_pipeline_outputs()`](https://ready4-dev.github.io/compendium/reference/write_vc_pipeline_outputs.md)

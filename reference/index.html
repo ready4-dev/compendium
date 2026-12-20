@@ -75,10 +75,24 @@
 
         <dt>
 
+          <code><a href="add_manuscript_triage_tb.html">add_manuscript_triage_tb()</a></code>
+
+        </dt>
+        <dd>Add optional snapshot triage annotations onto a reconciliation diff tibble</dd>
+
+        <dt>
+
           <code><a href="add_nominations_to_menu_tb.html">add_nominations_to_menu_tb()</a></code>
 
         </dt>
         <dd>Integrate Stakeholder Nominations Into the Integrated Menu Table</dd>
+
+        <dt>
+
+          <code><a href="add_official_ce_qa_tb.html">add_official_ce_qa_tb()</a></code>
+
+        </dt>
+        <dd>Add automated CE verdict QA and plain-English reviewer explanations (fully parameterised)</dd>
 
         <dt>
 
@@ -89,10 +103,84 @@
 
         <dt>
 
+          <code><a href="add_record_tier_flags_tb.html">add_record_tier_flags_tb()</a></code>
+
+        </dt>
+        <dd>Add 4-tier record-set flags, configurable scope exclusions, and dropped-result counts</dd>
+
+        <dt>
+
           <code><a href="add_study_classifications.html">add_study_classifications()</a></code>
 
         </dt>
         <dd>Attach Study Classification Metadata Using Intervention Token Similarity</dd>
+      </dl></div><div class="section level2">
+      <h2 id="assert">Assert<a class="anchor" aria-label="anchor" href="#assert"></a></h2>
+
+      <div class="section-desc"><p>Functions that verify required conditions are met (to be used within other functions).</p></div>
+
+      <dl></dl></div><div class="section level2">
+
+
+
+
+      <dl><dt>
+
+          <code><a href="assert_external_output_dir.html">assert_external_output_dir()</a></code>
+
+        </dt>
+        <dd>Assert output directory exists and (optionally) sits outside a protected directory</dd>
+
+        <dt>
+
+          <code><a href="assert_html_review_deps.html">assert_html_review_deps()</a></code>
+
+        </dt>
+        <dd>Assert required packages and Pandoc availability for standalone HTML rendering</dd>
+      </dl></div><div class="section level2">
+      <h2 id="calculate-numeric-values">Calculate numeric values<a class="anchor" aria-label="anchor" href="#calculate-numeric-values"></a></h2>
+
+      <div class="section-desc"><p>Functions that perform numeric calculations.</p></div>
+
+      <dl></dl></div><div class="section level2">
+
+
+
+
+      <dl><dt>
+
+          <code><a href="calculate_confusion_mat_ls.html">calculate_confusion_mat_ls()</a></code>
+
+        </dt>
+        <dd>Calculate Reviewer Verdict vs. Auto Verdict confusion matrix counts</dd>
+
+        <dt>
+
+          <code><a href="calculate_horizon_yrs_dbl.html">calculate_horizon_yrs_dbl()</a></code>
+
+        </dt>
+        <dd>Calculate comparable time horizon in years for hierarchy ranking</dd>
+
+        <dt>
+
+          <code><a href="calculate_med_only_arm_lgl.html">calculate_med_only_arm_lgl()</a></code>
+
+        </dt>
+        <dd>Calculate whether an arm label represents standalone pharmacotherapy/medication only</dd>
+
+        <dt>
+
+          <code><a href="calculate_persp_rank_int.html">calculate_persp_rank_int()</a></code>
+
+        </dt>
+        <dd>Calculate numeric perspective priority rank from a configurable preference sequence</dd>
+
+        <dt>
+
+          <code><a href="calculate_scope_row_tb.html">calculate_scope_row_tb()</a></code>
+
+        </dt>
+        <dd>Calculate one summary row for the Overview scope breakdown table</dd>
       </dl></div><div class="section level2">
       <h2 id="retrieve-and-parse-components">Retrieve and Parse Components<a class="anchor" aria-label="anchor" href="#retrieve-and-parse-components"></a></h2>
 
@@ -104,6 +192,13 @@
 
 
       <dl><dt>
+
+          <code><a href="get_active_dom_lgl.html">get_active_dom_lgl()</a></code>
+
+        </dt>
+        <dd>Identify active-verb dominance phrasing</dd>
+
+        <dt>
 
           <code><a href="get_active_tokens_chr.html">get_active_tokens_chr()</a></code>
 
@@ -179,6 +274,13 @@
 
         </dt>
         <dd>Clean Trailing Semicolons and Whitespace From Temporal Result Segments</dd>
+
+        <dt>
+
+          <code><a href="get_cohort_obj.html">get_cohort_obj()</a></code>
+
+        </dt>
+        <dd>Get a cohort object from the global environment or an RDS lock file</dd>
 
         <dt>
 
@@ -259,6 +361,13 @@
 
         <dt>
 
+          <code><a href="get_first_nonblank_chr.html">get_first_nonblank_chr()</a></code>
+
+        </dt>
+        <dd>Get first non-missing, non-blank element of a character vector</dd>
+
+        <dt>
+
           <code><a href="get_high_quality_lgl.html">get_high_quality_lgl()</a></code>
 
         </dt>
@@ -312,6 +421,13 @@
 
         </dt>
         <dd>Map a Raw Time Horizon Label to Its Canonical Form</dd>
+
+        <dt>
+
+          <code><a href="get_numbered_entries_chr.html">get_numbered_entries_chr()</a></code>
+
+        </dt>
+        <dd>Get numbered entries parsed from a summary-sheet cell</dd>
 
         <dt>
 
@@ -406,10 +522,38 @@
 
         <dt>
 
+          <code><a href="get_safe_col_chr.html">get_safe_col_chr()</a></code>
+
+        </dt>
+        <dd>Get a character column safely from a tibble, returning fallback if absent</dd>
+
+        <dt>
+
+          <code><a href="get_safe_col_num.html">get_safe_col_num()</a></code>
+
+        </dt>
+        <dd>Get a numeric column safely from a tibble, returning NA if absent</dd>
+
+        <dt>
+
+          <code><a href="get_source_context_tb.html">get_source_context_tb()</a></code>
+
+        </dt>
+        <dd>Get original summary cell extracts and source Author_Year from a cohort list or visual_compare_tb</dd>
+
+        <dt>
+
           <code><a href="get_statistic_blocks.html">get_statistic_blocks()</a></code>
 
         </dt>
         <dd>Segment Result Text Into Typed Statistic Blocks</dd>
+
+        <dt>
+
+          <code><a href="get_study_author_year_tb.html">get_study_author_year_tb()</a></code>
+
+        </dt>
+        <dd>Get canonical one-row-per-study Author / Year lookup (preserving metadata vs. source strings)</dd>
 
         <dt>
 
@@ -424,6 +568,20 @@
 
         </dt>
         <dd>Identify Cost-Effectiveness Result Columns in a Summary Table</dd>
+
+        <dt>
+
+          <code><a href="get_summary_row_idx_int.html">get_summary_row_idx_int()</a></code>
+
+        </dt>
+        <dd>Get summary-sheet row indices from Sheet Row display labels</dd>
+
+        <dt>
+
+          <code><a href="get_sw_quadrant_lgl.html">get_sw_quadrant_lgl()</a></code>
+
+        </dt>
+        <dd>Detect south-west quadrant cost-effectiveness evaluations</dd>
 
         <dt>
 
@@ -474,6 +632,22 @@
         </dt>
         <dd>Remove a Trailing Parenthetical Time Horizon Suffix From a Result Segment</dd>
       </dl></div><div class="section level2">
+      <h2 id="knit-markdown">Knit markdown<a class="anchor" aria-label="anchor" href="#knit-markdown"></a></h2>
+
+      <div class="section-desc"><p>Functions that render documents from Rmarkdown.</p></div>
+
+      <dl></dl></div><div class="section level2">
+
+
+
+
+      <dl><dt>
+
+          <code><a href="knit_cohort_review_html.html">knit_cohort_review_html()</a></code>
+
+        </dt>
+        <dd>Knit a cohort report bundle to a self-contained HTML file</dd>
+      </dl></div><div class="section level2">
       <h2 id="make-pipeline-objects-and-tables">Make Pipeline Objects and Tables<a class="anchor" aria-label="anchor" href="#make-pipeline-objects-and-tables"></a></h2>
 
       <div class="section-desc"><p>Constructors for configs, ontologies, stage outputs, audit tables, and DT widgets.</p></div>
@@ -484,6 +658,13 @@
 
 
       <dl><dt>
+
+          <code><a href="make_active_disagreement_ls.html">make_active_disagreement_ls()</a></code>
+
+        </dt>
+        <dd>Make an active-disagreement summary comparing Review Team vs. Automated Rule verdicts</dd>
+
+        <dt>
 
           <code><a href="make_active_menu_codebook_tb.html">make_active_menu_codebook_tb()</a></code>
 
@@ -510,6 +691,13 @@
 
         </dt>
         <dd>Generate Alphabetic Footnote Markers</dd>
+
+        <dt>
+
+          <code><a href="make_ce_check_tb.html">make_ce_check_tb()</a></code>
+
+        </dt>
+        <dd>Make Tab 4 CE Assessment Check table</dd>
 
         <dt>
 
@@ -541,6 +729,13 @@
 
         <dt>
 
+          <code><a href="make_change_history_tb.html">make_change_history_tb()</a></code>
+
+        </dt>
+        <dd>Make unified change-history audit table by diffing current vs. prior locked classified_tb</dd>
+
+        <dt>
+
           <code><a href="make_clean_class_meta_tb.html">make_clean_class_meta_tb()</a></code>
 
         </dt>
@@ -555,10 +750,52 @@
 
         <dt>
 
+          <code><a href="make_cm_switcher_html.html">make_cm_switcher_html()</a></code>
+
+        </dt>
+        <dd>Make tier switcher pill bar for Overview confusion-matrix heatmaps</dd>
+
+        <dt>
+
           <code><a href="make_cohort_ce_results_ls.html">make_cohort_ce_results_ls()</a></code>
 
         </dt>
         <dd>Build Cohort Cost-Effectiveness Results Bundle</dd>
+
+        <dt>
+
+          <code><a href="make_cohort_manuscript_ls.html">make_cohort_manuscript_ls()</a></code>
+
+        </dt>
+        <dd>Make the manuscript-summary audit bundle stored inside <code>report_ls[["manuscript_ls"]]</code></dd>
+
+        <dt>
+
+          <code><a href="make_cohort_report_ls.html">make_cohort_report_ls()</a></code>
+
+        </dt>
+        <dd>Make a cohort validation report bundle</dd>
+
+        <dt>
+
+          <code><a href="make_confusion_heatmap_html.html">make_confusion_heatmap_html()</a></code>
+
+        </dt>
+        <dd>Make Reviewer Verdict vs. Auto Verdict confusion-matrix heatmap HTML</dd>
+
+        <dt>
+
+          <code><a href="make_currency_conv_ls.html">make_currency_conv_ls()</a></code>
+
+        </dt>
+        <dd>Make currency-conversion, sheet-mismatch, and review-gate audit bundle</dd>
+
+        <dt>
+
+          <code><a href="make_data_input_issues_tb.html">make_data_input_issues_tb()</a></code>
+
+        </dt>
+        <dd>Make unified Data Input Issues queue (library-ready; accepts optional manual notes)</dd>
 
         <dt>
 
@@ -625,6 +862,13 @@
 
         <dt>
 
+          <code><a href="make_full_reference_tb.html">make_full_reference_tb()</a></code>
+
+        </dt>
+        <dd>Make Tab 8 Full Reference Dataset table</dd>
+
+        <dt>
+
           <code><a href="make_grain_conflict_audit.html">make_grain_conflict_audit()</a></code>
 
         </dt>
@@ -674,6 +918,13 @@
 
         <dt>
 
+          <code><a href="make_header_tips_ls.html">make_header_tips_ls()</a></code>
+
+        </dt>
+        <dd>Make dynamic column-header tooltip dictionary aligned with report parameters</dd>
+
+        <dt>
+
           <code><a href="make_hq_divergence_pf_tb.html">make_hq_divergence_pf_tb()</a></code>
 
         </dt>
@@ -692,6 +943,13 @@
 
         </dt>
         <dd>Diff two workbook snapshots for Report 1 (Input Lineage)</dd>
+
+        <dt>
+
+          <code><a href="make_interv_dropped_tb.html">make_interv_dropped_tb()</a></code>
+
+        </dt>
+        <dd>Make Tab 5B Audited Comparator Drops &amp; Out-of-Scope Exclusions table</dd>
 
         <dt>
 
@@ -716,6 +974,13 @@
 
         <dt>
 
+          <code><a href="make_kpi_cards_html.html">make_kpi_cards_html()</a></code>
+
+        </dt>
+        <dd>Make responsive KPI card strip HTML</dd>
+
+        <dt>
+
           <code><a href="make_landscape_ref_docx.html">make_landscape_ref_docx()</a></code>
 
         </dt>
@@ -727,6 +992,41 @@
 
         </dt>
         <dd>Build Country-Year Macroeconomic Price and PPP Index Table</dd>
+
+        <dt>
+
+          <code><a href="make_manuscript_mirror_ls.html">make_manuscript_mirror_ls()</a></code>
+
+        </dt>
+        <dd>Build an exact manuscript-style Interventions x Delivery Settings table from the summary sheet</dd>
+
+        <dt>
+
+          <code><a href="make_manuscript_reconciliation_ls.html">make_manuscript_reconciliation_ls()</a></code>
+
+        </dt>
+        <dd>Make a row-level reconciliation bundle comparing the summary mirror against a pipeline tier</dd>
+
+        <dt>
+
+          <code><a href="make_manuscript_snapshot_ls.html">make_manuscript_snapshot_ls()</a></code>
+
+        </dt>
+        <dd>Compare a live make_manuscript_mirror_ls() table against a reviewer-built manuscript snapshot</dd>
+
+        <dt>
+
+          <code><a href="make_manuscript_summary_notes_ls.html">make_manuscript_summary_notes_ls()</a></code>
+
+        </dt>
+        <dd>Make a classified watchlist from summary-sheet note, scope, and validity columns</dd>
+
+        <dt>
+
+          <code><a href="make_manuscript_table_html.html">make_manuscript_table_html()</a></code>
+
+        </dt>
+        <dd>Make a publication-style HTML manuscript table from <code><a href="../reference/make_manuscript_mirror_ls.html">make_manuscript_mirror_ls()</a></code> output</dd>
 
         <dt>
 
@@ -758,6 +1058,13 @@
 
         <dt>
 
+          <code><a href="make_overlap_review_tb.html">make_overlap_review_tb()</a></code>
+
+        </dt>
+        <dd>Make Tab 5A Overlapping Metrics Review table (INMB/CBA rows dropped where ICER exists)</dd>
+
+        <dt>
+
           <code><a href="make_override_audit_tb.html">make_override_audit_tb()</a></code>
 
         </dt>
@@ -783,6 +1090,20 @@
 
         </dt>
         <dd>Build Prevention First Summary Table at Specified Grouping Level</dd>
+
+        <dt>
+
+          <code><a href="make_pill_filter_bar_html.html">make_pill_filter_bar_html()</a></code>
+
+        </dt>
+        <dd>Make quick-filter pill bar targeting any column by header name</dd>
+
+        <dt>
+
+          <code><a href="make_plain_english_tab_guide_html.html">make_plain_english_tab_guide_html()</a></code>
+
+        </dt>
+        <dd>Make a plain-English reviewer orientation callout card for HTML report tabs</dd>
 
         <dt>
 
@@ -821,10 +1142,31 @@
 
         <dt>
 
+          <code><a href="make_reviewer_assets_html.html">make_reviewer_assets_html()</a></code>
+
+        </dt>
+        <dd>Make self-contained CSS, modal markup, and JS helpers for standalone HTML reports</dd>
+
+        <dt>
+
+          <code><a href="make_reviewer_dt.html">make_reviewer_dt()</a></code>
+
+        </dt>
+        <dd>Make standardised, standalone-safe reviewer DataTable with JSON tooltips, badges &amp; modal previews</dd>
+
+        <dt>
+
           <code><a href="make_reviewer_guide_html.html">make_reviewer_guide_html()</a></code>
 
         </dt>
         <dd>Build Interactive HTML Reviewer Guide Header</dd>
+
+        <dt>
+
+          <code><a href="make_reviewer_rmd_chr.html">make_reviewer_rmd_chr()</a></code>
+
+        </dt>
+        <dd>Generate standalone R Markdown source lines for a cohort validation report</dd>
 
         <dt>
 
@@ -940,6 +1282,13 @@
 
         <dt>
 
+          <code><a href="make_tier_filter_bar_html.html">make_tier_filter_bar_html()</a></code>
+
+        </dt>
+        <dd>Make 4-tier record-set filter bar synced to a DataTables widget</dd>
+
+        <dt>
+
           <code><a href="make_unmatched_ext_audit_tb.html">make_unmatched_ext_audit_tb()</a></code>
 
         </dt>
@@ -995,6 +1344,13 @@
 
         </dt>
         <dd>Print Full Diagnostic Audit Trace for a Single Paper</dd>
+
+        <dt>
+
+          <code><a href="print_validation_summary.html">print_validation_summary()</a></code>
+
+        </dt>
+        <dd>Print concise console summary (filename only; full paths redacted for public-repo safety)</dd>
       </dl></div><div class="section level2">
       <h2 id="read-raw-inputs">Read Raw Inputs<a class="anchor" aria-label="anchor" href="#read-raw-inputs"></a></h2>
 
@@ -1012,6 +1368,16 @@
         </dt>
         <dd>Read Raw EAG Workbooks, Classifications, Effectiveness Reviews, and Overrides</dd>
       </dl></div><div class="section level2">
+      <h2 id="remove-data">Remove data<a class="anchor" aria-label="anchor" href="#remove-data"></a></h2>
+
+      <div class="section-desc"><p>Functions that remove information from objects loaded in memory.</p></div>
+
+      <dl></dl></div><div class="section level2">
+
+
+
+
+      <dl></dl></div><div class="section level2">
       <h2 id="transform-and-normalise-data">Transform and Normalise Data<a class="anchor" aria-label="anchor" href="#transform-and-normalise-data"></a></h2>
 
       <div class="section-desc"><p>Text expansion, taxonomy harmonisation, unit deduplication, and override application.</p></div>
@@ -1023,10 +1389,38 @@
 
       <dl><dt>
 
+          <code><a href="transform_arm_base_chr.html">transform_arm_base_chr()</a></code>
+
+        </dt>
+        <dd>Transform arm label to canonical matching base (strips parenthetical notes)</dd>
+
+        <dt>
+
           <code><a href="transform_aus_inter_descriptions.html">transform_aus_inter_descriptions()</a></code>
 
         </dt>
         <dd>Classify Australian Intervention Descriptions Into Standardized Categories</dd>
+
+        <dt>
+
+          <code><a href="transform_ce_token_bucket_chr.html">transform_ce_token_bucket_chr()</a></code>
+
+        </dt>
+        <dd>Transform raw cost-effectiveness text tokens into the 4 manuscript buckets</dd>
+
+        <dt>
+
+          <code><a href="transform_clean_text_chr.html">transform_clean_text_chr()</a></code>
+
+        </dt>
+        <dd>Transform messy line breaks and excess whitespace into readable single-line text</dd>
+
+        <dt>
+
+          <code><a href="transform_comparison_chr.html">transform_comparison_chr()</a></code>
+
+        </dt>
+        <dd>Transform intervention and comparator into one concise comparison label</dd>
 
         <dt>
 
@@ -1037,10 +1431,59 @@
 
         <dt>
 
+          <code><a href="transform_dom_status_scan_chr.html">transform_dom_status_scan_chr()</a></code>
+
+        </dt>
+        <dd>Sanitise result text for dominant vs dominated status scanning</dd>
+
+        <dt>
+
+          <code><a href="transform_ee_label_chr.html">transform_ee_label_chr()</a></code>
+
+        </dt>
+        <dd>Transform internal EE_Type_Detail codes into plain reviewer labels</dd>
+
+        <dt>
+
+          <code><a href="transform_extract_text_chr.html">transform_extract_text_chr()</a></code>
+
+        </dt>
+        <dd>Transform multi-block raw summary extracts into scannable plain text with block breaks</dd>
+
+        <dt>
+
+          <code><a href="transform_fmt_amt_chr.html">transform_fmt_amt_chr()</a></code>
+
+        </dt>
+        <dd>Transform monetary/numeric values to clean comma-formatted display text</dd>
+
+        <dt>
+
+          <code><a href="transform_fmt_num_chr.html">transform_fmt_num_chr()</a></code>
+
+        </dt>
+        <dd>Transform a numeric vector to rounded character or dash when missing</dd>
+
+        <dt>
+
           <code><a href="transform_horizon_key_chr.html">transform_horizon_key_chr()</a></code>
 
         </dt>
         <dd>Normalise time-horizon strings for comparison-key matching</dd>
+
+        <dt>
+
+          <code><a href="transform_horizon_safe_chr.html">transform_horizon_safe_chr()</a></code>
+
+        </dt>
+        <dd>Transform time-horizon text into a normalised comparison key</dd>
+
+        <dt>
+
+          <code><a href="transform_interv_lbl_chr.html">transform_interv_lbl_chr()</a></code>
+
+        </dt>
+        <dd>Transform raw intervention labels into standardised manuscript categories</dd>
 
         <dt>
 
@@ -1058,10 +1501,38 @@
 
         <dt>
 
+          <code><a href="transform_outcome_metric_chr.html">transform_outcome_metric_chr()</a></code>
+
+        </dt>
+        <dd>Transform outcome measure and statistic into one concise reviewer label</dd>
+
+        <dt>
+
+          <code><a href="transform_reviewer_base_tb.html">transform_reviewer_base_tb()</a></code>
+
+        </dt>
+        <dd>Transform tagged cohort tibble into a unified 1:1 reviewer base tibble</dd>
+
+        <dt>
+
           <code><a href="transform_reviewer_ce.html">transform_reviewer_ce()</a></code>
 
         </dt>
         <dd>Normalize Multi-Line or Numbered Reviewer Cost-Effectiveness Labels</dd>
+
+        <dt>
+
+          <code><a href="transform_row_key_tb.html">transform_row_key_tb()</a></code>
+
+        </dt>
+        <dd>Transform a tibble by attaching compact duplicate-safe row keys</dd>
+
+        <dt>
+
+          <code><a href="transform_setting_lbl_chr.html">transform_setting_lbl_chr()</a></code>
+
+        </dt>
+        <dd>Transform raw delivery-setting labels into standardised display categories</dd>
 
         <dt>
 
@@ -1401,6 +1872,20 @@
 
         <dt>
 
+          <code><a href="transform_triage_plain_english_tb.html">transform_triage_plain_english_tb()</a></code>
+
+        </dt>
+        <dd>Transform technical reconciliation triage labels into plain-English reviewer guidance</dd>
+
+        <dt>
+
+          <code><a href="transform_verdict_label_chr.html">transform_verdict_label_chr()</a></code>
+
+        </dt>
+        <dd>Transform CE verdict codes into consistent plain labels</dd>
+
+        <dt>
+
           <code><a href="transform_with_he_qa_overrides.html">transform_with_he_qa_overrides()</a></code>
 
         </dt>
@@ -1621,6 +2106,13 @@
 
         </dt>
         <dd>Save an R Object Bundle to RDS Creating Parent Directories Automatically</dd>
+
+        <dt>
+
+          <code><a href="write_validation_report_html.html">write_validation_report_html()</a></code>
+
+        </dt>
+        <dd>Build and export one standalone HTML validation report (library-ready entry point)</dd>
 
         <dt>
 
