@@ -167,7 +167,8 @@ get_study_author_year_tb <- function(cl_tb, src_ctx_tb) {
 #' @param x Character vector.
 #' @return Cleaned character vector.
 transform_clean_text_chr <- function(x) {
-  z <- gsub("[\r\n]+", " | ", as.character(x))
+  z <- gsub(":[[:blank:]]*[\r\n]+[[:blank:]]*", ": ", as.character(x))
+  z <- gsub("[\r\n]+", " | ", z)
   z <- stringr::str_squish(z)
   z[!nzchar(z)] <- NA_character_
   z
@@ -1532,6 +1533,15 @@ make_data_input_issues_tb <- function(cohort_1L_chr, base_tb, conv_ls, author_ye
       "The original summary lists both cost per QALY and cost per point improved on the RTSHIA scale, but the RTSHIA label was dropped during extraction—making two rows look like duplicate 'Dominant' QALY results.",
       "Confirm the two extra 'Dominant' rows belong to RTSHIA (clinical outcome) rather than QALY.",
       "High - Check Source", "Perspective & outcome check", "5426", "Row 218",
+      "High - Check Source", "Unsplit multi-arm label (upstream)", "5620", "Row 337",
+      "Original summary reports two separate comparisons (1WS vs 1WC: AUD 61,358; 1W/1BD-S: Dominated both), but both rows carry the combined 3-arm description and 'three-arm active-comparator study' comparator—so 1/Comp and 1/Interv collapse them to one row. Active-verb 'Dominated both' is also currently read as Not CE.",
+      "Known upstream parsing issue queued for library refactor; review both rows in Full Dataset (All Records) in the meantime.",
+      "High - Check Source", "Unsplit comparators & scenarios (upstream)", "5458", "Row 326",
+      "Original summary separates RCT (PEd vs PS) from Model (PEd vs TAU, 6 sensitivity ICERs), but all four rows carry both comparators and the six model scenarios stay concatenated in one row—so 1/Comp and 1/Interv retain only the RCT row.",
+      "Known upstream parsing issue queued for library refactor; check the Model (PEd vs TAU) block in Original Summary Cell.",
+      "Low - Info / Resolved", "Noisy comparator label (upstream)", "5389", "Row 155",
+      "Comparator text lists both (1) TAU and (2) PSHE even though the reported result is CBT vs usual PSHE. No analytical impact: 1/Comp and 1/Interv correctly retain the QALY result (AUD 549,926; Not CE).",
+      "No reviewer action needed; comparator label cleanup queued for upstream library refactor.",
       "Original summary separates 'Partial societal' (Dominant) from 'Societal' (AUD 1.48M / AUD 1.11M), but all four rows read 'Societal'. Also verify why 'cost per QALY gained: AUD 1,480,075' carries reviewer verdict 'CE' and clarify CWLY.",
       "Confirm perspective wording, the AUD 1,480,075 CE verdict in the paper, and whether CWLY is a utility measure.",
       "High - Check Source", "Missing outcome unit", "5541", "Row 200",
@@ -2254,7 +2264,7 @@ make_header_tips_ls <- function() {
     `Dropped (1/Comp)`                         = "Number of alternate rows for this same Study x Intervention x Comparator dropped when collapsing to '1 per Comparison'.",
     `Dropped (Priority)`                       = "Number of overlapping INMB/CBA/ROI rows dropped for this same Study x Comparison x Horizon x Perspective in the Priority view.",
     `Primary (1/Interv)`                       = "Yes if this row is selected in the '1 per Intervention' view (1 best comparison per Study x Intervention; excludes medication-only interventions).",
-    `Primary (1/Comp)`                         = "Yes if this row is selected in the '1 per Comparison' default view (1 best record per Study x Intervention x Comparator).",
+    `Primary (1/Comp)`                         = "Yes if this row is selected in the '1 per Comparison' view (1 best record per Study x Intervention x Comparator).",
     `Priority Set`                             = "Yes if this row is retained in the 'Priority: ICER over INMB/CBA' view.",
     `Selection Action`                         = "Why this comparison was excluded (medication-only intervention), dropped under the comparator hierarchy, or flagged as head-to-head only.",
     `Kept Comparison for This Intervention`    = "The comparison retained in the '1 per Intervention' view for this same Study x Intervention.",
@@ -2801,11 +2811,13 @@ make_cohort_report_ls <- function(cohort_1L_chr,
     NULL
   }
 
+  def_sfx <- function(tier_1L) if (identical(default_tier_1L_chr, tier_1L)) " (Default)" else ""
+
   scope_rows_ls <- list(
-    calculate_scope_row_tb(tb_interv,   "1 per Intervention (excludes med-only)"),
-    calculate_scope_row_tb(tb_primary,  "1 per Comparison (Default)"),
-    calculate_scope_row_tb(tb_priority, "Priority: ICER over INMB/CBA"),
-    calculate_scope_row_tb(base_tb,     "All Records (incl. med-only & secondary)")
+    calculate_scope_row_tb(tb_interv,   paste0("1 per Intervention (excludes med-only)", def_sfx("interv"))),
+    calculate_scope_row_tb(tb_primary,  paste0("1 per Comparison", def_sfx("primary"))),
+    calculate_scope_row_tb(tb_priority, paste0("Priority: ICER over INMB/CBA", def_sfx("priority"))),
+    calculate_scope_row_tb(base_tb,     paste0("All Records (incl. med-only & secondary)", def_sfx("all")))
   )
   if (!is.null(tb_extra)) {
     scope_rows_ls[[length(scope_rows_ls) + 1L]] <- calculate_scope_row_tb(
@@ -2885,8 +2897,8 @@ make_cohort_report_ls <- function(cohort_1L_chr,
   cm_panels_meta <- list(
     list(id = "cm_interv",   label = sprintf("1 per Intervention (%d)", nrow(tb_interv)),             active = identical(default_tier_1L_chr, "interv")),
     list(id = "cm_primary",  label = sprintf("1 per Comparison (%d)", nrow(tb_primary)),              active = identical(default_tier_1L_chr, "primary")),
-    list(id = "cm_priority", label = sprintf("Priority: ICER over INMB/CBA (%d)", nrow(tb_priority)), active = FALSE),
-    list(id = "cm_all",      label = sprintf("All Records (%d)", nrow(base_tb)),                      active = FALSE)
+    list(id = "cm_priority", label = sprintf("Priority: ICER over INMB/CBA (%d)", nrow(tb_priority)), active = identical(default_tier_1L_chr, "priority")),
+    list(id = "cm_all",      label = sprintf("All Records (%d)", nrow(base_tb)),                      active = identical(default_tier_1L_chr, "all"))
   )
   if (!is.null(tb_extra)) {
     cm_panels_meta[[length(cm_panels_meta) + 1L]] <- list(
@@ -2921,13 +2933,13 @@ make_cohort_report_ls <- function(cohort_1L_chr,
     scope_tb               = scope_tb,
     cm_panels_meta         = cm_panels_meta,
     cm_interv_ls           = calculate_confusion_mat_ls(tb_interv),
-    cm_interv_heading_1L   = sprintf("1 per Intervention — Reviewer Verdict vs. Auto Verdict (%d records; excludes med-only interventions)", nrow(tb_interv)),
+    cm_interv_heading_1L   = sprintf("1 per Intervention%s — Reviewer Verdict vs. Auto Verdict (%d records; excludes med-only interventions)", def_sfx("interv"), nrow(tb_interv)),
     cm_primary_ls          = calculate_confusion_mat_ls(tb_primary),
-    cm_primary_heading_1L  = sprintf("1 per Comparison (Default) — Reviewer Verdict vs. Auto Verdict (%d records)", nrow(tb_primary)),
+    cm_primary_heading_1L  = sprintf("1 per Comparison%s — Reviewer Verdict vs. Auto Verdict (%d records)", def_sfx("primary"), nrow(tb_primary)),
     cm_priority_ls         = calculate_confusion_mat_ls(tb_priority),
-    cm_priority_heading_1L = sprintf("Priority: ICER over INMB/CBA — Reviewer Verdict vs. Auto Verdict (%d records)", nrow(tb_priority)),
+    cm_priority_heading_1L = sprintf("Priority: ICER over INMB/CBA%s — Reviewer Verdict vs. Auto Verdict (%d records)", def_sfx("priority"), nrow(tb_priority)),
     cm_all_ls              = calculate_confusion_mat_ls(base_tb),
-    cm_all_heading_1L      = sprintf("All Records — Reviewer Verdict vs. Auto Verdict (%d records)", nrow(base_tb)),
+    cm_all_heading_1L      = sprintf("All Records%s — Reviewer Verdict vs. Auto Verdict (%d records)", def_sfx("all"), nrow(base_tb)),
     cm_extra_ls            = if (!is.null(tb_extra)) calculate_confusion_mat_ls(tb_extra) else NULL,
     cm_extra_heading_1L    = if (!is.null(tb_extra)) sprintf("AUS Priority Perspectives (1 per Comparison) — Reviewer vs. Auto (%d records)", nrow(tb_extra)) else NULL,
     issues_tb              = issues_tb,
@@ -3190,8 +3202,8 @@ make_reviewer_rmd_chr <- function(title_1L_chr, subtitle_1L_chr, generated_1L_ch
     'cm_panels_chr <- c(',
     '  as.character(make_confusion_heatmap_html(report_ls[["cm_interv_ls"]],   report_ls[["cm_interv_heading_1L"]],   panel_id_1L_chr = "cm_interv",   hidden_1L_lgl = !identical(def_t, "interv"))),',
     '  as.character(make_confusion_heatmap_html(report_ls[["cm_primary_ls"]],  report_ls[["cm_primary_heading_1L"]],  panel_id_1L_chr = "cm_primary",  hidden_1L_lgl = !identical(def_t, "primary"))),',
-    '  as.character(make_confusion_heatmap_html(report_ls[["cm_priority_ls"]], report_ls[["cm_priority_heading_1L"]], panel_id_1L_chr = "cm_priority", hidden_1L_lgl = TRUE)),',
-    '  as.character(make_confusion_heatmap_html(report_ls[["cm_all_ls"]],      report_ls[["cm_all_heading_1L"]],      panel_id_1L_chr = "cm_all",      hidden_1L_lgl = TRUE)),',
+    '  as.character(make_confusion_heatmap_html(report_ls[["cm_priority_ls"]], report_ls[["cm_priority_heading_1L"]], panel_id_1L_chr = "cm_priority", hidden_1L_lgl = !identical(def_t, "priority"))),',
+    '  as.character(make_confusion_heatmap_html(report_ls[["cm_all_ls"]],      report_ls[["cm_all_heading_1L"]],      panel_id_1L_chr = "cm_all",      hidden_1L_lgl = !identical(def_t, "all"))),',
     '  if (!is.null(report_ls[["cm_extra_ls"]])) as.character(make_confusion_heatmap_html(report_ls[["cm_extra_ls"]], report_ls[["cm_extra_heading_1L"]], panel_id_1L_chr = "cm_extra", hidden_1L_lgl = TRUE))',
     ')',
     'knitr::asis_output(paste(cm_panels_chr, collapse = "\\n"))',
@@ -3646,7 +3658,7 @@ print_validation_summary <- function(res_ls) {
 val_html_res_ls <- write_validation_reports_html(
   out_dir_1L_chr             = html_out_1L,
   lock_dir_1L_chr            = lock_dir_use,
-  default_tier_1L_chr        = "primary",
+  default_tier_1L_chr        = "interv",
   intl_gt_high_not_ce_1L_lgl = TRUE,
   persp_priority_chr         = c("Societal", "Healthcare", "Payer"),
   file_suffix_1L_chr         = ""

@@ -286,6 +286,51 @@ make_alpha_footnote_labels_chr <- function(n_int) {
   }, character(1L))
 }
 
+#' Make Tab 4 CE Assessment Check table
+#' @param base_tb Reviewer base tibble.
+#' @param prio_subset_lbl_1L_chr Optional display header for priority-perspective subset column.
+#' @return Reviewer-facing CE verification tibble (retains `Record_Tier_Key` for tier filtering).
+#' @export
+make_ce_check_tb <- function(base_tb, prio_subset_lbl_1L_chr = NULL) {
+  stat_ord <- c(
+    "Action: Check disagreement",
+    "Action: Check negative ICER sign",
+    "Action: Confirm outcome unit",
+    "Verify in paper (no CI extracted)",
+    "ROI > 1 (judgement call)",
+    "Natural-unit result (judgement call)",
+    "Not scored (missing / not reported)",
+    "Agreed"
+  )
+
+  ord_tb <- base_tb |>
+    dplyr::mutate(.sord = dplyr::coalesce(match(.data[["Review_Status"]], stat_ord), 99L)) |>
+    dplyr::arrange(.data[[".sord"]], .data[["Author_Year"]], .data[["Sheet_Row"]])
+
+  out_tb <- dplyr::transmute(
+    ord_tb,
+    `Review Status`                            = .data[["Review_Status"]],
+    `Author / Year`                            = .data[["Author_Year"]],
+    `Study ID`                                 = .data[["Study_ID"]],
+    `Comparison (Intervention vs. Comparator)` = .data[["Comparison"]],
+    `Perspective`                              = .data[["Perspective"]],
+    `Time Horizon`                             = .data[["Time_Horizon"]],
+    `Outcome / Metric`                         = .data[["Outcome_Metric"]],
+    `Extracted Result`                         = .data[["Extracted_Result"]],
+    `Reviewer Verdict`                         = .data[["Reviewer_Verdict"]],
+    `Auto Verdict`                             = .data[["Auto_Verdict"]],
+    `Why Flagged / Rule Basis`                 = .data[["Why_Flagged"]],
+    `Original Summary Cell`                    = .data[["Source_Extract"]],
+    `Sheet Row`                                = .data[["Sheet_Row"]],
+    `Primary (1/Interv)`                       = .data[["Interv_View_Lbl"]],
+    `Primary (1/Comp)`                         = .data[["Primary_View_Lbl"]],
+    `In Priority Set`                          = .data[["Priority_View_Lbl"]],
+    Record_Tier_Key                            = .data[["Record_Tier_Key"]]
+  )
+  add_optional_prio_col_tb(out_tb, ord_tb, prio_subset_lbl_1L_chr)
+}
+
+
 #' Summarise Cost-Effectiveness Classifications
 #'
 #' Aggregates comparison and paper counts by `CE_Classification`.
@@ -491,6 +536,124 @@ make_ce_summary_tb <- function(classified_tb) {
     dplyr::arrange(dplyr::desc(.data$n_rows))
 }
 
+#' Make unified change-history audit table by diffing current vs. prior locked classified_tb
+#' @param curr_tb Current locked `classified_tb`.
+#' @param author_year_tb One-row-per-study Author / Year lookup.
+#' @param prev_obj Optional prior baseline list (containing `classified_tb`) or tibble.
+#' @param extra_changes_tb Optional project-supplied manual change log tibble.
+#' @param gt_high_not_ce_1L_lgl Logical; passed to `add_official_ce_qa_tb()`.
+#' @param t_low_1L Lower WTP threshold.
+#' @param t_high_1L Upper WTP threshold.
+#' @param prob_cut_1L Minimum CE probability cut-off.
+#' @param currency_sym_1L_chr Currency display symbol.
+#' @param roi_judgement_lbl_1L_chr Verdict string for ROI/BCR > 1 without CI/probability.
+#' @param verdict_short_map_chr Optional short verdict map.
+#' @return Plain-English change log tibble covering both recovered rows and verdict realignments.
+#' @export
+make_change_history_tb <- function(curr_tb,
+                                   author_year_tb,
+                                   prev_obj                 = NULL,
+                                   extra_changes_tb         = NULL,
+                                   gt_high_not_ce_1L_lgl    = FALSE,
+                                   t_low_1L                 = 64000,
+                                   t_high_1L                = 96000,
+                                   prob_cut_1L              = 0.60,
+                                   currency_sym_1L_chr      = paste0("A", intToUtf8(36L)),
+                                   roi_judgement_lbl_1L_chr = "ROI > 1 (Judgement call)",
+                                   verdict_short_map_chr    = c(
+                                     "read paper and make judgement call" = "ROI > 1 (Judgement call)"
+                                   )) {
+  if (is.null(prev_obj)) {
+    return(if (!is.null(extra_changes_tb) && is.data.frame(extra_changes_tb)) extra_changes_tb else dplyr::tibble())
+  }
+
+  prev_tb <- if (is.list(prev_obj) && "classified_tb" %in% names(prev_obj)) {
+    prev_obj[["classified_tb"]]
+  } else {
+    prev_obj
+  }
+  if (!is.data.frame(prev_tb) || nrow(prev_tb) == 0L) {
+    return(if (!is.null(extra_changes_tb) && is.data.frame(extra_changes_tb)) extra_changes_tb else dplyr::tibble())
+  }
+
+  curr_qa <- add_official_ce_qa_tb(
+    curr_tb,
+    gt_high_not_ce_1L_lgl    = gt_high_not_ce_1L_lgl,
+    t_low_1L                 = t_low_1L,
+    t_high_1L                = t_high_1L,
+    prob_cut_1L              = prob_cut_1L,
+    currency_sym_1L_chr      = currency_sym_1L_chr,
+    roi_judgement_lbl_1L_chr = roi_judgement_lbl_1L_chr
+  )
+  curr_k <- transform_row_key_tb(curr_qa)
+  prev_k <- transform_row_key_tb(prev_tb)
+
+  out_list <- list()
+
+  rec_tb <- dplyr::anti_join(curr_k, prev_k, by = c(".k", ".kd"))
+  if (nrow(rec_tb) > 0L) {
+    sr_v <- get_safe_col_chr(rec_tb, ".summary_row_id")
+    ro_v <- get_safe_col_chr(rec_tb, ".src_row_ord")
+    out_list[["recovered"]] <- dplyr::tibble(
+      `Change Type`                              = "Recovered Row",
+      Study_ID                                   = as.character(rec_tb[["Paper_id"]]),
+      `Comparison (Intervention vs. Comparator)` = transform_comparison_chr(get_safe_col_chr(rec_tb, "Final_Intervention"), get_safe_col_chr(rec_tb, "Final_Comparator")),
+      `Perspective`                              = dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(rec_tb, "Perspective")),  "Unspecified"),
+      `Time Horizon`                             = dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(rec_tb, "Time_Horizon")), "Not stated"),
+      `Extracted Result`                         = dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(rec_tb, "Final_Result_Text")), "(blank)"),
+      `Previous Verdict`                         = "(not in prior lock)",
+      `Updated Verdict`                          = transform_verdict_label_chr(get_safe_col_chr(rec_tb, "CE_Code_Reviewer"), short_lgl = FALSE, verdict_short_map_chr = verdict_short_map_chr),
+      `Auto Verdict`                             = transform_verdict_label_chr(get_safe_col_chr(rec_tb, "CE_Algo_Fixed"),    short_lgl = TRUE,  verdict_short_map_chr = verdict_short_map_chr),
+      `Review Status`                            = dplyr::coalesce(get_safe_col_chr(rec_tb, "CE_Review_Status"), "Not scored (missing / not reported)"),
+      `Plain Explanation`                        = "Row restored into the locked dataset relative to the prior baseline.",
+      `Sheet Row`                                = ifelse(!is.na(ro_v) & nzchar(ro_v), paste0("Row ", sr_v, " (#", ro_v, ")"), paste0("Row ", sr_v))
+    )
+  }
+
+  if ("CE_Code_Reviewer" %in% names(curr_k) && "CE_Code_Reviewer" %in% names(prev_k)) {
+    j_tb <- dplyr::inner_join(
+      dplyr::transmute(prev_k, .k = .data[[".k"]], .kd = .data[[".kd"]], Prev_V = as.character(.data[["CE_Code_Reviewer"]])),
+      dplyr::mutate(curr_k, Curr_V = as.character(.data[["CE_Code_Reviewer"]])),
+      by = c(".k", ".kd")
+    )
+    f_tb <- dplyr::filter(j_tb, dplyr::coalesce(.data[["Prev_V"]], "<NA>") != dplyr::coalesce(.data[["Curr_V"]], "<NA>"))
+    if (nrow(f_tb) > 0L) {
+      sr_v <- get_safe_col_chr(f_tb, ".summary_row_id")
+      ro_v <- get_safe_col_chr(f_tb, ".src_row_ord")
+      out_list[["realigned"]] <- dplyr::tibble(
+        `Change Type`                              = "Verdict Realigned",
+        Study_ID                                   = as.character(f_tb[["Paper_id"]]),
+        `Comparison (Intervention vs. Comparator)` = transform_comparison_chr(get_safe_col_chr(f_tb, "Final_Intervention"), get_safe_col_chr(f_tb, "Final_Comparator")),
+        `Perspective`                              = dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(f_tb, "Perspective")),  "Unspecified"),
+        `Time Horizon`                             = dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(f_tb, "Time_Horizon")), "Not stated"),
+        `Extracted Result`                         = dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(f_tb, "Final_Result_Text")), "(blank)"),
+        `Previous Verdict`                         = transform_verdict_label_chr(f_tb[["Prev_V"]], short_lgl = FALSE, verdict_short_map_chr = verdict_short_map_chr),
+        `Updated Verdict`                          = transform_verdict_label_chr(f_tb[["Curr_V"]], short_lgl = FALSE, verdict_short_map_chr = verdict_short_map_chr),
+        `Auto Verdict`                             = transform_verdict_label_chr(get_safe_col_chr(f_tb, "CE_Algo_Fixed"), short_lgl = TRUE, verdict_short_map_chr = verdict_short_map_chr),
+        `Review Status`                            = dplyr::coalesce(get_safe_col_chr(f_tb, "CE_Review_Status"), "Not scored (missing / not reported)"),
+        `Plain Explanation`                        = "Reviewer verdict updated relative to the prior locked baseline.",
+        `Sheet Row`                                = ifelse(!is.na(ro_v) & nzchar(ro_v), paste0("Row ", sr_v, " (#", ro_v, ")"), paste0("Row ", sr_v))
+      )
+    }
+  }
+
+  if (!is.null(extra_changes_tb) && is.data.frame(extra_changes_tb) && nrow(extra_changes_tb) > 0L) {
+    out_list[["extra"]] <- extra_changes_tb
+  }
+  if (length(out_list) == 0L) return(dplyr::tibble())
+
+  dplyr::bind_rows(out_list) |>
+    dplyr::left_join(dplyr::select(author_year_tb, "Study_ID", "Author_Year"), by = "Study_ID") |>
+    dplyr::mutate(Author_Year = dplyr::coalesce(.data[["Author_Year"]], paste0("Study ", .data[["Study_ID"]]))) |>
+    dplyr::select(
+      "Change Type", `Author / Year` = "Author_Year", `Study ID` = "Study_ID",
+      "Comparison (Intervention vs. Comparator)", "Perspective", "Time Horizon",
+      "Extracted Result", "Previous Verdict", "Updated Verdict", "Auto Verdict",
+      "Review Status", "Plain Explanation", "Sheet Row"
+    ) |>
+    dplyr::arrange(.data[["Change Type"]], .data[["Author / Year"]], .data[["Sheet Row"]])
+}
+
 #' Clean Study Classification Metadata Table
 #'
 #' Normalises intervention, population, age, severity, and disorder classification metadata for joining.
@@ -557,6 +720,28 @@ make_clean_inter_txt <- function(x_chr) {
     stringr::str_replace_all("^\\s*\\d+\\s*[\\.)]\\s*", "") %>%
     stringr::str_to_lower() %>%
     stringr::str_squish()
+}
+
+#' Make tier switcher pill bar for Overview confusion-matrix heatmaps
+#' @param panels_meta_ls List of panel lists, each with `id`, `label`, and `active` (`TRUE`/`FALSE`).
+#' @return `htmltools::tags$div` pill switcher bar.
+#' @export
+make_cm_switcher_html <- function(panels_meta_ls) {
+  btns <- lapply(panels_meta_ls, function(pm) {
+    cls <- if (isTRUE(pm[["active"]])) "vr-pill active" else "vr-pill"
+    pid <- as.character(pm[["id"]])
+    htmltools::tags[["button"]](
+      type    = "button",
+      class   = cls,
+      onclick = sprintf("window.valSwitchCmPanel(this, %s)", as.character(jsonlite::toJSON(pid, auto_unbox = TRUE))),
+      as.character(pm[["label"]])
+    )
+  })
+  htmltools::tags[["div"]](
+    class = "vr-filter-bar vr-cm-switcher-block",
+    htmltools::tags[["span"]](class = "vr-filter-label", "Confusion matrix tier:"),
+    btns
+  )
 }
 
 #' Build Cohort Cost-Effectiveness Results Bundle
@@ -1125,6 +1310,1289 @@ make_cohort_comparison_base_tb <- function(
     dplyr::mutate(
       dplyr::across(dplyr::all_of(unique(count_cols_chr)), ~ tidyr::replace_na(.x, 0L))
     )
+}
+
+#' Make the manuscript-summary audit bundle stored inside `report_ls[["manuscript_ls"]]`
+#' @param cohort_ls Cohort input list containing `pipe_ls[["updated_inputs_ls"]][["summary"]]` when `manuscript_summary_tb` is `NULL`.
+#' @param full_tb Full reference tibble produced by `make_full_reference_tb()`.
+#' @param manuscript_summary_tb Optional explicit reviewer `summary` tibble.
+#' @param manuscript_non_clinical_lbl_1L_chr Length-1 character label for non-clinical settings (e.g., `"Community"` or `"Non-clinical"`).
+#' @param manuscript_interv_rename_chr Optional named character vector of intervention display renames.
+#' @param manuscript_interv_order_chr Optional character vector giving display row order for interventions.
+#' @param manuscript_include_grand_total_1L_lgl Length-1 logical indicating whether to append a grand-total row.
+#' @param manuscript_snapshot_tb Optional frozen Word-table snapshot tibble (`Intervention`, `Delivery_Setting`, `MS_*` counts).
+#' @param manuscript_snapshot_lbl_1L_chr Length-1 character label for the frozen snapshot comparison.
+#' @param manuscript_reconcile_tiers_chr Character vector of pipeline tiers to reconcile (`"interv"`, `"primary"`, `"priority"`, `"all"`).
+#' @param manuscript_triage_tb Optional snapshot annotation tibble joined on `summary_row_idx` and `Study_ID`.
+#' @param manuscript_footnotes_chr Optional character vector of footnotes displayed beneath the manuscript mirror table.
+#' @param manuscript_notes_cols_chr Optional character vector of explicit summary columns to scan for notes.
+#' @return A named list with `has_manuscript_1L_lgl` and, when present, mirror, snapshot, reconciliation, and notes objects.
+#' @export
+make_cohort_manuscript_ls <- function(cohort_ls,
+                                      report_ls,
+                                      manuscript_summary_tb                 = NULL,
+                                      manuscript_non_clinical_lbl_1L_chr    = "Non-clinical",
+                                      manuscript_interv_rename_chr          = NULL,
+                                      manuscript_interv_order_chr           = NULL,
+                                      manuscript_include_grand_total_1L_lgl = TRUE,
+                                      manuscript_snapshot_tb                = NULL,
+                                      manuscript_snapshot_lbl_1L_chr        = "Reviewer Word manuscript table",
+                                      manuscript_reconcile_tiers_chr        = c("interv", "primary"),
+                                      manuscript_triage_tb                  = NULL,
+                                      manuscript_footnotes_chr              = NULL,
+                                      manuscript_notes_cols_chr             = NULL) {
+  summary_tb <- if (!is.null(manuscript_summary_tb)) {
+    manuscript_summary_tb
+  } else if (is.list(cohort_ls)) {
+    cohort_ls[["pipe_ls"]][["updated_inputs_ls"]][["summary"]]
+  } else {
+    NULL
+  }
+
+  if (is.null(summary_tb) || !is.data.frame(summary_tb) || nrow(summary_tb) == 0L) {
+    return(list(has_manuscript_1L_lgl = FALSE))
+  }
+
+  manuscript_source_ls <- if (!is.null(manuscript_summary_tb)) {
+    list(pipe_ls = list(updated_inputs_ls = list(summary = manuscript_summary_tb)))
+  } else {
+    cohort_ls
+  }
+
+  mirror_ls <- make_manuscript_mirror_ls(
+    manuscript_source_ls,
+    non_clinical_lbl_1L        = manuscript_non_clinical_lbl_1L_chr,
+    interv_rename_chr          = manuscript_interv_rename_chr,
+    interv_order_chr           = manuscript_interv_order_chr,
+    include_grand_total_1L_lgl = manuscript_include_grand_total_1L_lgl
+  )
+
+  snapshot_ls <- if (!is.null(manuscript_snapshot_tb) && is.data.frame(manuscript_snapshot_tb) && nrow(manuscript_snapshot_tb) > 0L) {
+    make_manuscript_snapshot_ls(mirror_ls, manuscript_snapshot_tb)
+  } else {
+    NULL
+  }
+
+  norm_tiers_chr <- unique(vapply(
+    intersect(manuscript_reconcile_tiers_chr, c("interv", "primary", "comp", "priority", "all")),
+    function(tr_1L) if (identical(tr_1L, "comp")) "primary" else tr_1L,
+    character(1L)
+  ))
+  reconcile_ls        <- list()
+  reconcile_tagged_ls <- list()
+  for (report_tier_1L_chr in norm_tiers_chr) {
+    reconcile_tier_1L_chr <- if (identical(report_tier_1L_chr, "primary")) "comp" else report_tier_1L_chr
+    reconcile_obj_ls <- make_manuscript_reconciliation_ls(
+      ms_mirror_ls = mirror_ls,
+      report_ls    = report_ls,
+      tier_1L_chr  = reconcile_tier_1L_chr
+    )
+    reconcile_ls[[report_tier_1L_chr]]        <- reconcile_obj_ls
+    reconcile_tagged_ls[[report_tier_1L_chr]] <- add_manuscript_triage_tb(
+      diff_tb   = reconcile_obj_ls[["diff_tb"]],
+      triage_tb = if (identical(report_tier_1L_chr, "interv")) manuscript_triage_tb else NULL
+    )
+  }
+
+  notes_ls <- make_manuscript_summary_notes_ls(summary_tb, note_cols_chr = manuscript_notes_cols_chr)
+
+  n_manuscript_eval_1L_int <- if (is.data.frame(mirror_ls[["item_tb"]])) {
+    as.integer(nrow(mirror_ls[["item_tb"]]))
+  } else {
+    0L
+  }
+  n_snapshot_diff_1L_int <- if (!is.null(snapshot_ls)) {
+    as.integer(snapshot_ls[["n_diff_cells"]])
+  } else {
+    NA_integer_
+  }
+  n_interv_diff_1L_int <- if (!is.null(reconcile_ls[["interv"]]) && is.data.frame(reconcile_ls[["interv"]][["diff_tb"]])) {
+    as.integer(nrow(reconcile_ls[["interv"]][["diff_tb"]]))
+  } else {
+    NA_integer_
+  }
+  n_primary_diff_1L_int <- if (!is.null(reconcile_ls[["primary"]]) && is.data.frame(reconcile_ls[["primary"]][["diff_tb"]])) {
+    as.integer(nrow(reconcile_ls[["primary"]][["diff_tb"]]))
+  } else {
+    NA_integer_
+  }
+  n_excl_flag_1L_int <- as.integer(sum(notes_ls[["notes_tb"]][["Status"]] == "Exclusion / Scope"))
+  n_open_flag_1L_int <- as.integer(sum(notes_ls[["notes_tb"]][["Status"]] == "Open Action / Double-Check"))
+
+  list(
+    has_manuscript_1L_lgl    = TRUE,
+    non_clinical_lbl_1L_chr  = manuscript_non_clinical_lbl_1L_chr,
+    snapshot_lbl_1L_chr      = manuscript_snapshot_lbl_1L_chr,
+    footnotes_chr            = manuscript_footnotes_chr,
+    mirror_ls                = mirror_ls,
+    snapshot_ls              = snapshot_ls,
+    reconcile_ls             = reconcile_ls,
+    reconcile_tagged_ls      = reconcile_tagged_ls,
+    notes_tb                 = notes_ls[["notes_tb"]],
+    notes_summary_tb         = notes_ls[["notes_summary_tb"]],
+    validity_summary_1L_chr  = notes_ls[["validity_summary_1L_chr"]],
+    n_summary_rows_1L_int    = as.integer(nrow(summary_tb)),
+    n_manuscript_eval_1L_int = n_manuscript_eval_1L_int,
+    n_snapshot_diff_1L_int   = n_snapshot_diff_1L_int,
+    n_interv_diff_1L_int     = n_interv_diff_1L_int,
+    n_primary_diff_1L_int    = n_primary_diff_1L_int,
+    n_excl_flag_1L_int       = n_excl_flag_1L_int,
+    n_open_flag_1L_int       = n_open_flag_1L_int
+  )
+}
+
+#' Make a cohort validation report bundle
+#' @description Builds the structured list of tables, confusion matrices, audit flags,
+#'   tooltips, and optional Tab 9 manuscript-summary audit outputs consumed by
+#'   [make_reviewer_rmd_chr()] and [knit_cohort_review_html()].
+#' @param cohort_label_1L_chr Length-1 character display title for the cohort
+#'   (e.g., `"Australia"` or `"International"`).
+#' @param cohort_ls Locked cohort results list containing `classified_tb` (and optional
+#'   `pipe_ls` with `updated_inputs_ls[["summary"]]`), or a bare `classified_tb` tibble.
+#' @param cohort_tag_1L_chr Length-1 character short tag used as a prefix for CSV/Excel
+#'   export filenames (defaults to the first 4 upper-case letters of `cohort_label_1L_chr`).
+#' @param manual_notes_tb Optional tibble of project-specific review notes to display on Tab 2.
+#' @param prio_subset_ls Optional priority-perspective subset object (list containing
+#'   `classified_tb`, or a bare tibble).
+#' @param prio_subset_lbl_1L_chr Optional length-1 character column/subset label for
+#'   `prio_subset_ls` (defaults to `"Priority Persp. Subset"` when supplied without a label).
+#' @param prev_obj Optional prior baseline object used to compute Tab 6 change history.
+#' @param extra_changes_tb Optional tibble of manual change-history rows appended on Tab 6.
+#' @param default_tier_1L_chr Length-1 character name of the opening record-set tier;
+#'   one of `"interv"` (default), `"primary"`, `"priority"`, or `"all"`.
+#' @param persp_priority_chr Character vector specifying perspective tie-break priority
+#'   (default `c("Societal", "Healthcare", "Payer")`).
+#' @param exclude_arm_fn Predicate function identifying out-of-scope arms to exclude from
+#'   primary tiers (default `calculate_med_only_arm_lgl`; pass `NULL` to disable).
+#' @param exclude_reason_1L_chr Length-1 character audit reason displayed on Tab 5B for
+#'   excluded rows.
+#' @param exclude_issue_type_1L_chr Length-1 character issue type displayed on Tab 2 for
+#'   excluded rows.
+#' @param exclude_lbl_1L_chr Length-1 character short noun phrase used in overview prose
+#'   and tooltips for excluded arms.
+#' @param gt_high_not_ce_1L_lgl Length-1 logical; if `TRUE`, point estimates above
+#'   `t_high_1L` are scored `"Not CE"` regardless of CI or probability evidence
+#'   (default `FALSE`).
+#' @param t_low_1L Length-1 numeric lower willingness-to-pay threshold (default `64000`).
+#' @param t_high_1L Length-1 numeric upper willingness-to-pay threshold (default `96000`).
+#' @param prob_cut_1L Length-1 numeric minimum cost-effectiveness probability cut-off
+#'   (default `0.60`).
+#' @param currency_sym_1L_chr Length-1 character currency display symbol
+#'   (default `paste0("A", intToUtf8(36L))`).
+#' @param target_curr_1L_chr Length-1 character target currency code (default `"AUD"`).
+#' @param target_yr_1L_chr Length-1 character target price year (default `"2024"`).
+#' @param roi_judgement_lbl_1L_chr Length-1 character verdict label assigned to ROI/BCR
+#'   estimates greater than 1 without CI or probability evidence
+#'   (default `"ROI > 1 (Judgement call)"`).
+#' @param verdict_short_map_chr Optional named character vector mapping lowercase verdict
+#'   patterns to short display labels.
+#' @param raw_sum_col_1L_chr Length-1 character name of the raw summary extract column in
+#'   `visual_compare_tb` (default `"Raw_Sum_CE_2024"`).
+#' @param flag_citation_diffs_1L_lgl Length-1 logical; if `TRUE` (default), automatically
+#'   flags mismatches between metadata and source citations on Tab 2.
+#' @param extra_tips_ls Optional named list of header tooltip overrides or additions.
+#' @param manuscript_summary_tb Optional explicit reviewer `summary` tibble for Tab 9.
+#'   When `NULL`, auto-detected from `cohort_ls[["pipe_ls"]][["updated_inputs_ls"]][["summary"]]`.
+#' @param manuscript_non_clinical_lbl_1L_chr Length-1 character display label for
+#'   non-clinical settings on Tab 9 (e.g., `"Community"` or `"Non-clinical"`).
+#' @param manuscript_interv_rename_chr Optional named character vector renaming intervention
+#'   labels in the Tab 9 manuscript mirror table.
+#' @param manuscript_interv_order_chr Optional character vector specifying display row order
+#'   for interventions on Tab 9.
+#' @param manuscript_include_grand_total_1L_lgl Length-1 logical; if `TRUE` (default),
+#'   appends a grand-total row to the mirrored manuscript table.
+#' @param manuscript_snapshot_tb Optional frozen reviewer Word-table snapshot tibble for
+#'   Tab 9B version-drift checks (`Intervention`, `Delivery_Setting`, `MS_*` columns).
+#' @param manuscript_snapshot_lbl_1L_chr Length-1 character display label describing
+#'   `manuscript_snapshot_tb` on Tab 9B.
+#' @param manuscript_reconcile_tiers_chr Character vector of pipeline tiers to reconcile
+#'   against the summary mirror on Tab 9C (subset of `c("interv", "primary", "priority", "all")`;
+#'   `"comp"` is accepted as an alias for `"primary"`).
+#' @param manuscript_triage_tb Optional snapshot triage annotation tibble joined onto the
+#'   Tab 9C `1 per Intervention` diff ledger; requires both `summary_row_idx` and `Study_ID`.
+#' @param manuscript_footnotes_chr Optional character vector of footnotes displayed beneath
+#'   the Tab 9A manuscript mirror table.
+#' @param manuscript_notes_cols_chr Optional character vector of explicit `summary` column
+#'   names to scan on Tab 9D (auto-detected when `NULL`).
+#' @return A named list containing cohort metadata and counts (`cohort_1L`, `cohort_tag_1L`,
+#'   `default_tier_1L`, `persp_priority_chr`, `persp_order_lbl_1L`, `has_excl_fn_lgl`,
+#'   `exclude_reason_1L`, `exclude_lbl_1L`, `gt_high_not_ce_1L_lgl`, `t_low_1L`, `t_high_1L`,
+#'   `prob_cut_1L`, `currency_sym_1L`, `target_curr_1L`, `target_yr_1L`, `target_lbl_1L`,
+#'   `prio_subset_lbl_1L`, `n_studies`, `n_interv`, `n_primary`, `n_priority`, `n_all`,
+#'   `n_med_excl`, `n_med_studies`, `tier_counts_ls`), summary/audit tables (`scope_tb`,
+#'   `issues_tb`, `conv_ls`, `ce_tb`, `overlap_tb`, `interv_dropped_tb`, `changes_tb`,
+#'   `glossary_tb`, `full_tb`, `tips_ls`), confusion-matrix objects (`cm_panels_meta`,
+#'   `cm_interv_ls`, `cm_primary_ls`, `cm_priority_ls`, `cm_all_ls`, and their
+#'   `cm_*_heading_1L` titles), and `manuscript_ls` (returned by [make_cohort_manuscript_ls()]).
+#' @export
+make_cohort_report_ls <- function(cohort_label_1L_chr,
+                                  cohort_ls,
+                                  cohort_tag_1L_chr                     = toupper(substr(cohort_label_1L_chr, 1L, 4L)),
+                                  manual_notes_tb                       = NULL,
+                                  prio_subset_ls                        = NULL,
+                                  prio_subset_lbl_1L_chr                = NULL,
+                                  prev_obj                              = NULL,
+                                  extra_changes_tb                      = NULL,
+                                  default_tier_1L_chr                   = "interv",
+                                  persp_priority_chr                    = c("Societal", "Healthcare", "Payer"),
+                                  exclude_arm_fn                        = calculate_med_only_arm_lgl,
+                                  exclude_reason_1L_chr                 = "Excluded: medication-only intervention (out of scope)",
+                                  exclude_issue_type_1L_chr             = "Medication-only intervention (excluded)",
+                                  exclude_lbl_1L_chr                    = "medication-only interventions",
+                                  gt_high_not_ce_1L_lgl                 = FALSE,
+                                  t_low_1L                              = 64000,
+                                  t_high_1L                             = 96000,
+                                  prob_cut_1L                           = 0.60,
+                                  currency_sym_1L_chr                   = paste0("A", intToUtf8(36L)),
+                                  target_curr_1L_chr                    = "AUD",
+                                  target_yr_1L_chr                      = "2024",
+                                  roi_judgement_lbl_1L_chr              = "ROI > 1 (Judgement call)",
+                                  verdict_short_map_chr                 = c(
+                                    "read paper and make judgement call" = "ROI > 1 (Judgement call)"
+                                  ),
+                                  raw_sum_col_1L_chr                    = "Raw_Sum_CE_2024",
+                                  flag_citation_diffs_1L_lgl            = TRUE,
+                                  extra_tips_ls                         = NULL,
+                                  manuscript_summary_tb                 = NULL,
+                                  manuscript_non_clinical_lbl_1L_chr    = "Non-clinical",
+                                  manuscript_interv_rename_chr          = NULL,
+                                  manuscript_interv_order_chr           = NULL,
+                                  manuscript_include_grand_total_1L_lgl = TRUE,
+                                  manuscript_snapshot_tb                = NULL,
+                                  manuscript_snapshot_lbl_1L_chr        = "Reviewer Word manuscript table",
+                                  manuscript_reconcile_tiers_chr        = c("interv", "primary"),
+                                  manuscript_triage_tb                  = NULL,
+                                  manuscript_footnotes_chr              = NULL,
+                                  manuscript_notes_cols_chr             = NULL) {
+  default_tier_1L_chr <- match.arg(default_tier_1L_chr, c("interv", "primary", "priority", "all"))
+  persp_order_lbl_1L  <- paste(persp_priority_chr, collapse = " > ")
+  has_excl_fn_lgl     <- is.function(exclude_arm_fn)
+
+  cl_tb <- if (is.data.frame(cohort_ls)) {
+    cohort_ls
+  } else if (is.list(cohort_ls)) {
+    cohort_ls[["classified_tb"]]
+  } else {
+    NULL
+  }
+  if (is.null(cl_tb) || !is.data.frame(cl_tb) || nrow(cl_tb) == 0L) {
+    stop("`cohort_ls` must be a non-empty `classified_tb` data frame or a list containing one.", call. = FALSE)
+  }
+
+  prio_tb <- if (is.null(prio_subset_ls)) {
+    NULL
+  } else if (is.data.frame(prio_subset_ls)) {
+    prio_subset_ls
+  } else if (is.list(prio_subset_ls)) {
+    prio_subset_ls[["classified_tb"]]
+  } else {
+    NULL
+  }
+  eff_prio_lbl <- if (!is.null(prio_tb) && is.data.frame(prio_tb) && nrow(prio_tb) > 0L) {
+    if (!is.null(prio_subset_lbl_1L_chr) && nzchar(trimws(prio_subset_lbl_1L_chr))) {
+      trimws(prio_subset_lbl_1L_chr)
+    } else {
+      "Priority Persp. Subset"
+    }
+  } else {
+    NULL
+  }
+
+  src_ctx_tb     <- get_source_context_tb(cohort_ls, raw_sum_col_1L_chr = raw_sum_col_1L_chr)
+  author_year_tb <- get_study_author_year_tb(cl_tb, src_ctx_tb)
+  conv_ls        <- make_currency_conv_ls(
+    cohort_ls          = cohort_ls,
+    author_year_tb     = author_year_tb,
+    target_curr_1L_chr = target_curr_1L_chr,
+    target_yr_1L_chr   = target_yr_1L_chr
+  )
+
+  tiered_tb <- add_record_tier_flags_tb(
+    tb                    = cl_tb,
+    persp_priority_chr    = persp_priority_chr,
+    exclude_arm_fn        = exclude_arm_fn,
+    exclude_reason_1L_chr = exclude_reason_1L_chr
+  )
+
+  base_tb <- transform_reviewer_base_tb(
+    tagged_tb                = tiered_tb,
+    src_ctx_tb               = src_ctx_tb,
+    author_year_tb           = author_year_tb,
+    conv_ls                  = conv_ls,
+    gt_high_not_ce_1L_lgl    = gt_high_not_ce_1L_lgl,
+    t_low_1L                 = t_low_1L,
+    t_high_1L                = t_high_1L,
+    prob_cut_1L              = prob_cut_1L,
+    currency_sym_1L_chr      = currency_sym_1L_chr,
+    roi_judgement_lbl_1L_chr = roi_judgement_lbl_1L_chr,
+    verdict_short_map_chr    = verdict_short_map_chr,
+    persp_priority_chr       = persp_priority_chr,
+    exclude_arm_fn           = exclude_arm_fn,
+    exclude_reason_1L_chr    = exclude_reason_1L_chr,
+    prio_tb                  = prio_tb
+  )
+
+  tb_interv   <- dplyr::filter(base_tb, .data[["In_Interv_1perInt_lgl"]])
+  tb_primary  <- dplyr::filter(base_tb, .data[["In_Primary_1perComp_lgl"]])
+  tb_priority <- dplyr::filter(base_tb, .data[["In_Priority_Set_lgl"]])
+
+  def_sfx <- function(tier_1L) if (identical(default_tier_1L_chr, tier_1L)) " (Default)" else ""
+  excl_tag <- if (has_excl_fn_lgl) " (excludes out-of-scope)" else ""
+
+  scope_rows_ls <- list(
+    calculate_scope_row_tb(tb_interv,   paste0("1 per Intervention", excl_tag, def_sfx("interv"))),
+    calculate_scope_row_tb(tb_primary,  paste0("1 per Comparison", def_sfx("primary"))),
+    calculate_scope_row_tb(tb_priority, paste0("Priority: ICER over INMB/CBA", def_sfx("priority"))),
+    calculate_scope_row_tb(base_tb,     paste0("All Records", if (has_excl_fn_lgl) " (incl. excluded & secondary)" else "", def_sfx("all")))
+  )
+  if (!is.null(eff_prio_lbl)) {
+    tb_psub <- dplyr::filter(base_tb, dplyr::coalesce(.data[["In_Prio_Subset_Lbl"]] == "Yes", FALSE))
+    scope_rows_ls[[length(scope_rows_ls) + 1L]] <- calculate_scope_row_tb(tb_psub, paste0("Subset: ", eff_prio_lbl))
+  }
+  scope_tb <- dplyr::bind_rows(scope_rows_ls)
+
+  cm_interv_ls   <- calculate_confusion_mat_ls(tb_interv)
+  cm_primary_ls  <- calculate_confusion_mat_ls(tb_primary)
+  cm_priority_ls <- calculate_confusion_mat_ls(tb_priority)
+  cm_all_ls      <- calculate_confusion_mat_ls(base_tb)
+
+  cm_panels_meta <- list(
+    list(id = "cm_interv",   label = sprintf("1 per Intervention (%d)", nrow(tb_interv)),             active = identical(default_tier_1L_chr, "interv")),
+    list(id = "cm_primary",  label = sprintf("1 per Comparison (%d)", nrow(tb_primary)),              active = identical(default_tier_1L_chr, "primary")),
+    list(id = "cm_priority", label = sprintf("Priority: ICER over INMB/CBA (%d)", nrow(tb_priority)), active = identical(default_tier_1L_chr, "priority")),
+    list(id = "cm_all",      label = sprintf("All Records (%d)", nrow(base_tb)),                      active = identical(default_tier_1L_chr, "all"))
+  )
+
+  issues_tb <- make_data_input_issues_tb(
+    base_tb                    = base_tb,
+    conv_ls                    = conv_ls,
+    author_year_tb             = author_year_tb,
+    manual_notes_tb            = manual_notes_tb,
+    flag_citation_diffs_1L_lgl = flag_citation_diffs_1L_lgl,
+    exclude_issue_type_1L_chr  = exclude_issue_type_1L_chr
+  )
+
+  ce_tb <- make_ce_check_tb(base_tb, prio_subset_lbl_1L_chr = eff_prio_lbl)
+  overlap_tb <- make_overlap_review_tb(base_tb, prio_subset_lbl_1L_chr = eff_prio_lbl)
+  interv_dropped_tb <- make_interv_dropped_tb(
+    base_tb                = base_tb,
+    prio_subset_lbl_1L_chr = eff_prio_lbl,
+    exclude_reason_1L_chr  = exclude_reason_1L_chr
+  )
+  changes_tb <- make_change_history_tb(
+    curr_tb                  = cl_tb,
+    author_year_tb           = author_year_tb,
+    prev_obj                 = prev_obj,
+    extra_changes_tb         = extra_changes_tb,
+    gt_high_not_ce_1L_lgl    = gt_high_not_ce_1L_lgl,
+    t_low_1L                 = t_low_1L,
+    t_high_1L                = t_high_1L,
+    prob_cut_1L              = prob_cut_1L,
+    currency_sym_1L_chr      = currency_sym_1L_chr,
+    roi_judgement_lbl_1L_chr = roi_judgement_lbl_1L_chr,
+    verdict_short_map_chr    = verdict_short_map_chr
+  )
+  full_tb <- make_full_reference_tb(base_tb, prio_subset_lbl_1L_chr = eff_prio_lbl)
+
+  summary_check_tb <- if (!is.null(manuscript_summary_tb)) {
+    manuscript_summary_tb
+  } else if (is.list(cohort_ls)) {
+    cohort_ls[["pipe_ls"]][["updated_inputs_ls"]][["summary"]]
+  } else {
+    NULL
+  }
+  has_manuscript_input_1L_lgl <- is.data.frame(summary_check_tb) && nrow(summary_check_tb) > 0L
+
+  manuscript_default_tips_ls <- if (has_manuscript_input_1L_lgl) {
+    list(
+      "MS_n"          = "Evaluation count in the reviewer summary sheet (or frozen Word manuscript snapshot).",
+      "Tier_n"        = "Evaluation count in the automated pipeline tier (e.g., 1 per Intervention or 1 per Comparison).",
+      "Diff_n"        = "Difference in evaluation count: pipeline tier minus summary mirror (negative = fewer in pipeline).",
+      "Triage_Bucket" = "Optional snapshot annotation explaining the diff cause; unmatched rows show 'Unreviewed / new diff'.",
+      "Owner"         = "Suggested follow-up owner for the reconciliation item (upstream library vs. summary sheet review)."
+    )
+  } else {
+    NULL
+  }
+  eff_extra_tips_ls <- if (!is.null(manuscript_default_tips_ls)) {
+    c(
+      manuscript_default_tips_ls[setdiff(names(manuscript_default_tips_ls), names(extra_tips_ls))],
+      extra_tips_ls
+    )
+  } else {
+    extra_tips_ls
+  }
+
+  tips_ls <- make_header_tips_ls(
+    t_low_1L               = t_low_1L,
+    t_high_1L              = t_high_1L,
+    prob_cut_1L            = prob_cut_1L,
+    currency_sym_1L_chr    = currency_sym_1L_chr,
+    target_lbl_1L_chr      = conv_ls[["target_lbl_1L"]],
+    persp_order_lbl_1L_chr = persp_order_lbl_1L,
+    default_tier_1L_chr    = default_tier_1L_chr,
+    gt_high_not_ce_1L_lgl  = gt_high_not_ce_1L_lgl,
+    prio_subset_lbl_1L_chr = eff_prio_lbl,
+    exclude_lbl_1L_chr     = exclude_lbl_1L_chr,
+    extra_tips_ls          = eff_extra_tips_ls
+  )
+
+  glossary_tb <- dplyr::tibble(
+    `Column Header` = names(tips_ls),
+    `Definition`    = unname(vapply(tips_ls, as.character, character(1L)))
+  )
+
+  n_med_excl    <- as.integer(sum(base_tb[["Is_Excluded_Interv_lgl"]], na.rm = TRUE))
+  n_med_studies <- as.integer(dplyr::n_distinct(base_tb[["Study_ID"]][dplyr::coalesce(base_tb[["Is_Excluded_Interv_lgl"]], FALSE)]))
+
+  report_ls <- list(
+    cohort_1L              = cohort_label_1L_chr,
+    cohort_tag_1L          = cohort_tag_1L_chr,
+    default_tier_1L        = default_tier_1L_chr,
+    persp_priority_chr     = persp_priority_chr,
+    persp_order_lbl_1L     = persp_order_lbl_1L,
+    has_excl_fn_lgl        = has_excl_fn_lgl,
+    exclude_reason_1L      = exclude_reason_1L_chr,
+    exclude_lbl_1L         = exclude_lbl_1L_chr,
+    gt_high_not_ce_1L_lgl  = gt_high_not_ce_1L_lgl,
+    t_low_1L               = t_low_1L,
+    t_high_1L              = t_high_1L,
+    prob_cut_1L            = prob_cut_1L,
+    currency_sym_1L        = currency_sym_1L_chr,
+    target_curr_1L         = target_curr_1L_chr,
+    target_yr_1L           = target_yr_1L_chr,
+    target_lbl_1L          = conv_ls[["target_lbl_1L"]],
+    prio_subset_lbl_1L     = eff_prio_lbl,
+    n_studies              = as.integer(dplyr::n_distinct(base_tb[["Study_ID"]])),
+    n_interv               = as.integer(nrow(tb_interv)),
+    n_primary              = as.integer(nrow(tb_primary)),
+    n_priority             = as.integer(nrow(tb_priority)),
+    n_all                  = as.integer(nrow(base_tb)),
+    n_med_excl             = n_med_excl,
+    n_med_studies          = n_med_studies,
+    tier_counts_ls         = list(
+      interv   = as.integer(nrow(tb_interv)),
+      primary  = as.integer(nrow(tb_primary)),
+      priority = as.integer(nrow(tb_priority)),
+      all      = as.integer(nrow(base_tb))
+    ),
+    scope_tb               = scope_tb,
+    cm_panels_meta         = cm_panels_meta,
+    cm_interv_ls           = cm_interv_ls,
+    cm_primary_ls          = cm_primary_ls,
+    cm_priority_ls         = cm_priority_ls,
+    cm_all_ls              = cm_all_ls,
+    cm_interv_heading_1L   = sprintf("1 per Intervention%s — Reviewer Verdict vs. Auto Verdict (%d records%s)", def_sfx("interv"), nrow(tb_interv), if (has_excl_fn_lgl) "; excludes out-of-scope" else ""),
+    cm_primary_heading_1L  = sprintf("1 per Comparison%s — Reviewer Verdict vs. Auto Verdict (%d records)", def_sfx("primary"), nrow(tb_primary)),
+    cm_priority_heading_1L = sprintf("Priority: ICER over INMB/CBA%s — Reviewer Verdict vs. Auto Verdict (%d records)", def_sfx("priority"), nrow(tb_priority)),
+    cm_all_heading_1L      = sprintf("All Records%s — Reviewer Verdict vs. Auto Verdict (%d records)", def_sfx("all"), nrow(base_tb)),
+    issues_tb              = issues_tb,
+    conv_ls                = conv_ls,
+    ce_tb                  = ce_tb,
+    overlap_tb             = overlap_tb,
+    interv_dropped_tb      = interv_dropped_tb,
+    changes_tb             = changes_tb,
+    glossary_tb            = glossary_tb,
+    full_tb                = full_tb,
+    tips_ls                = tips_ls
+  )
+
+  report_ls[["manuscript_ls"]] <- make_cohort_manuscript_ls(
+    cohort_ls                             = cohort_ls,
+    report_ls                             = report_ls,
+    manuscript_summary_tb                 = manuscript_summary_tb,
+    manuscript_non_clinical_lbl_1L_chr    = manuscript_non_clinical_lbl_1L_chr,
+    manuscript_interv_rename_chr          = manuscript_interv_rename_chr,
+    manuscript_interv_order_chr           = manuscript_interv_order_chr,
+    manuscript_include_grand_total_1L_lgl = manuscript_include_grand_total_1L_lgl,
+    manuscript_snapshot_tb                = manuscript_snapshot_tb,
+    manuscript_snapshot_lbl_1L_chr        = manuscript_snapshot_lbl_1L_chr,
+    manuscript_reconcile_tiers_chr        = manuscript_reconcile_tiers_chr,
+    manuscript_triage_tb                  = manuscript_triage_tb,
+    manuscript_footnotes_chr              = manuscript_footnotes_chr,
+    manuscript_notes_cols_chr             = manuscript_notes_cols_chr
+  )
+
+  report_ls
+}
+
+#' Make Reviewer Verdict vs. Auto Verdict confusion-matrix heatmap HTML
+#' @param cm_ls Output list from `calculate_confusion_mat_ls()`.
+#' @param heading_1L_chr Heading displayed above the matrix.
+#' @param panel_id_1L_chr DOM id for toggle visibility.
+#' @param hidden_1L_lgl Logical; when `TRUE`, starts hidden until activated by `make_cm_switcher_html()`.
+#' @return `htmltools::tags$div` confusion-matrix card.
+#' @export
+make_confusion_heatmap_html <- function(cm_ls,
+                                        heading_1L_chr,
+                                        panel_id_1L_chr = "cm_panel",
+                                        hidden_1L_lgl   = FALSE) {
+  wrap_cls <- if (isTRUE(hidden_1L_lgl)) "vr-cm-wrap vr-cm-panel vr-cm-hidden" else "vr-cm-wrap vr-cm-panel"
+  mat <- cm_ls[["mat"]]
+  if (is.null(mat) || nrow(mat) == 0L || ncol(mat) == 0L) {
+    return(htmltools::tags[["div"]](
+      id = panel_id_1L_chr,
+      class = wrap_cls,
+      htmltools::tags[["div"]](class = "vr-cm-title", heading_1L_chr),
+      htmltools::tags[["div"]](class = "vr-empty-note", "No scored records available for this tier.")
+    ))
+  }
+
+  n_tot  <- cm_ls[["n_total"]]
+  n_diag <- cm_ls[["n_diag"]]
+  pct_d  <- if (n_tot > 0L) round(100 * n_diag / n_tot, 1L) else 0
+  row_lv <- cm_ls[["row_lvls"]]
+  col_lv <- cm_ls[["col_lvls"]]
+  max_c  <- max(1L, max(mat))
+
+  head_cells <- c(
+    list(htmltools::tags[["th"]](class = "vr-cm-rowhead", "Reviewer \\ Auto")),
+    lapply(col_lv, function(cl) htmltools::tags[["th"]](cl)),
+    list(htmltools::tags[["th"]]("Row Total"))
+  )
+
+  body_rows <- lapply(seq_along(row_lv), function(i) {
+    rl <- row_lv[i]
+    rsum <- sum(mat[i, ])
+    cells <- lapply(seq_along(col_lv), function(j) {
+      cl <- col_lv[j]
+      cnt <- as.integer(mat[i, j])
+      is_diag <- identical(rl, cl)
+      intensity <- if (cnt > 0L) 0.12 + 0.58 * sqrt(cnt / max_c) else 0
+      bg_css <- if (cnt == 0L) {
+        "#ffffff"
+      } else if (is_diag) {
+        sprintf("rgba(31, 138, 77, %.2f)", intensity)
+      } else {
+        sprintf("rgba(212, 130, 0, %.2f)", intensity)
+      }
+      fg_css <- if (intensity > 0.50) "#102016" else "#1c2836"
+      pct_txt <- if (rsum > 0L && cnt > 0L) paste0(round(100 * cnt / rsum, 0L), "%") else ""
+      htmltools::tags[["td"]](
+        style = sprintf("background:%s;color:%s;%s", bg_css, fg_css, if (is_diag && cnt > 0L) "font-weight:700;" else ""),
+        as.character(cnt),
+        if (nzchar(pct_txt)) htmltools::tags[["span"]](class = "vr-cm-pct", pct_txt) else NULL
+      )
+    })
+    htmltools::tags[["tr"]](
+      c(
+        list(htmltools::tags[["th"]](class = "vr-cm-rowhead", rl)),
+        cells,
+        list(htmltools::tags[["td"]](class = "vr-cm-total", as.character(rsum)))
+      )
+    )
+  })
+
+  col_totals <- colSums(mat)
+  tot_row <- htmltools::tags[["tr"]](
+    c(
+      list(htmltools::tags[["th"]](class = "vr-cm-rowhead", "Column Total")),
+      lapply(as.integer(col_totals), function(ct) htmltools::tags[["td"]](class = "vr-cm-total", as.character(ct))),
+      list(htmltools::tags[["td"]](class = "vr-cm-total", as.character(n_tot)))
+    )
+  )
+
+  htmltools::tags[["div"]](
+    id = panel_id_1L_chr,
+    class = wrap_cls,
+    htmltools::tags[["div"]](class = "vr-cm-title", heading_1L_chr),
+    htmltools::tags[["div"]](
+      class = "vr-cm-meta",
+      sprintf("Diagonal exact match: %d / %d (%.1f%%). Green = exact agreement; amber = mismatch / judgement / missing-CI review.", n_diag, n_tot, pct_d)
+    ),
+    htmltools::tags[["table"]](
+      class = "vr-cm-table",
+      htmltools::tags[["thead"]](htmltools::tags[["tr"]](head_cells)),
+      htmltools::tags[["tbody"]](c(body_rows, list(tot_row)))
+    )
+  )
+}
+
+
+#' Make currency-conversion, sheet-mismatch, and review-gate audit bundle
+#' @param cohort_ls Locked cohort results list containing `pipe_ls`.
+#' @param author_year_tb One-row-per-study Author / Year lookup.
+#' @param target_curr_1L_chr Target currency code (default `"AUD"`).
+#' @param target_yr_1L_chr Target price year (default `"2024"`).
+#' @param flag_projected_idx_1L_lgl Logical; flag `Projected_*` index statuses as Medium.
+#' @param flag_approx_ci_1L_lgl Logical; flag `SOCIETAL_CI_APPROX_GENERAL_INDEX` harmonisation as Medium.
+#' @param extra_med_idx_fn Optional predicate taking the paper-level tibble and returning logical flags.
+#' @return Named list with `row_tb`, `idx_tb`, `row_issues_tb`, `idx_issues_tb`, `gate_issues_tb`,
+#'   `n_row_high`, `n_row_med`, `n_idx_high`, `n_idx_med`, and `target_lbl_1L`.
+#' @export
+make_currency_conv_ls <- function(cohort_ls,
+                                  author_year_tb,
+                                  target_curr_1L_chr        = "AUD",
+                                  target_yr_1L_chr          = "2024",
+                                  flag_projected_idx_1L_lgl = TRUE,
+                                  flag_approx_ci_1L_lgl     = TRUE,
+                                  extra_med_idx_fn          = NULL) {
+  pipe_ls <- if (is.list(cohort_ls) && "pipe_ls" %in% names(cohort_ls)) cohort_ls[["pipe_ls"]] else list()
+  vc_tb   <- pipe_ls[["visual_compare_tb"]]
+  pc_tb   <- pipe_ls[["stage3_ls"]][["paper_conversion_tb"]]
+  sr_tb   <- pipe_ls[["schema_report_tb"]]
+  rg_ls   <- pipe_ls[["review_gates"]]
+
+  target_lbl_1L <- paste(target_yr_1L_chr, target_curr_1L_chr)
+  ext_col_lbl   <- sprintf("Extended Cost (%s)", target_lbl_1L)
+
+  collapse_chr <- function(x, fallback_1L = NA_character_) {
+    z <- sort(unique(as.character(x)))
+    z <- z[!is.na(z) & nzchar(trimws(z))]
+    if (length(z) > 0L) paste(z, collapse = "; ") else fallback_1L
+  }
+  collapse_fac <- function(x) {
+    v <- suppressWarnings(as.numeric(x))
+    v <- sort(unique(v[!is.na(v)]))
+    if (length(v) > 0L) paste(formatC(v, format = "f", digits = 3L), collapse = "; ") else "—"
+  }
+
+  empty_issue_tb <- dplyr::tibble(
+    Priority = character(0), Issue_Type = character(0), Study_ID = character(0),
+    Ref_Code = character(0), What_We_Noticed = character(0), Suggested_Action = character(0)
+  )
+
+  row_tb         <- dplyr::tibble()
+  row_issues_tb  <- empty_issue_tb
+  idx_tb         <- dplyr::tibble()
+  idx_issues_tb  <- empty_issue_tb
+  n_row_high     <- 0L
+  n_row_med      <- 0L
+  n_idx_high     <- 0L
+  n_idx_med      <- 0L
+
+  has_vc <- !is.null(vc_tb) && is.data.frame(vc_tb) && nrow(vc_tb) > 0L && "Paper_id" %in% names(vc_tb)
+
+  if (has_vc) {
+    pid_chr  <- as.character(vc_tb[["Paper_id"]])
+    sr_chr   <- get_safe_col_chr(vc_tb, ".summary_row_id", "")
+    rev_stat <- dplyr::coalesce(get_safe_col_chr(vc_tb, "Reviewer_Conversion_Status", ""), "")
+    qa_raw   <- dplyr::coalesce(get_safe_col_chr(vc_tb, "QA_Flags", ""), "")
+    sc_stat  <- dplyr::coalesce(get_safe_col_chr(vc_tb, "Source_Comparison_Status", ""), "")
+    fac_num  <- get_safe_col_num(vc_tb, "Conversion_Factor_Applied")
+    src_curr <- get_safe_col_chr(vc_tb, "Source_Currency")
+    src_py   <- get_safe_col_chr(vc_tb, "Source_Price_Year")
+
+    # --- 3A. Row-level conversion / sheet mismatch flags ---
+    row_prio <- dplyr::case_when(
+      grepl("implausible|fail|error", rev_stat, ignore.case = TRUE) |
+        grepl("REVIEWER_CONVERSION_IMPLAUSIBLE", qa_raw, fixed = TRUE) ~ "High - Check Source",
+      grepl("minor|source_diff|warn", rev_stat, ignore.case = TRUE) |
+        grepl("REVIEWER_CONVERSION_SOURCE_DIFF", qa_raw, fixed = TRUE) ~ "Medium - Review",
+      TRUE ~ "OK"
+    )
+
+    sum_disp <- dplyr::coalesce(
+      transform_clean_text_chr(get_safe_col_chr(vc_tb, "Raw_Sum_CE_2024")),
+      transform_clean_text_chr(get_safe_col_chr(vc_tb, "Master_Orig_CE")),
+      transform_clean_text_chr(get_safe_col_chr(vc_tb, "Master_Orig_Cost")),
+      "—"
+    )
+    ext_disp <- dplyr::coalesce(
+      transform_clean_text_chr(get_safe_col_chr(vc_tb, "Ext_Matched_CE")),
+      transform_clean_text_chr(get_safe_col_chr(vc_tb, "Ext_Matched_Cost")),
+      transform_clean_text_chr(get_safe_col_chr(vc_tb, "Raw_Ext_ICER")),
+      transform_clean_text_chr(get_safe_col_chr(vc_tb, "Raw_Ext_Results")),
+      "—"
+    )
+
+    audit_note <- paste0(
+      ifelse(!is.na(src_curr) & nzchar(src_curr), paste0(src_curr, " ", dplyr::coalesce(src_py, "")), ""),
+      ifelse(!is.na(fac_num), paste0(" | Factor ", formatC(fac_num, format = "f", digits = 3L)), ""),
+      ifelse(nzchar(sc_stat), paste0(" | Sheet: ", sc_stat), ""),
+      ifelse(nzchar(qa_raw),  paste0(" | QA: ", qa_raw), "")
+    )
+    audit_note <- sub("^\\s*\\|\\s*", "", trimws(audit_note))
+    audit_note[!nzchar(audit_note)] <- "—"
+
+    row_raw_tb <- dplyr::tibble(
+      Study_ID     = pid_chr,
+      Summary_Row  = paste0("Row ", sr_chr),
+      Priority     = row_prio,
+      Status_Raw   = ifelse(nzchar(rev_stat), rev_stat, ifelse(nzchar(qa_raw), qa_raw, row_prio)),
+      Sum_Display  = sum_disp,
+      Ext_Display  = ext_disp,
+      Diff_Display = rep("—", nrow(vc_tb)),
+      Note_Text    = audit_note
+    ) |>
+      dplyr::left_join(dplyr::select(author_year_tb, "Study_ID", "Author_Year"), by = "Study_ID") |>
+      dplyr::mutate(Author_Year = dplyr::coalesce(.data[["Author_Year"]], paste0("Study ", .data[["Study_ID"]])))
+
+    n_row_high <- as.integer(sum(row_raw_tb[["Priority"]] == "High - Check Source"))
+    n_row_med  <- as.integer(sum(row_raw_tb[["Priority"]] == "Medium - Review"))
+
+    row_flagged_tb <- dplyr::filter(row_raw_tb, .data[["Priority"]] != "OK")
+    if (nrow(row_flagged_tb) > 0L) {
+      row_tb <- row_flagged_tb |>
+        dplyr::arrange(
+          dplyr::coalesce(match(.data[["Priority"]], c("High - Check Source", "Medium - Review")), 99L),
+          .data[["Author_Year"]],
+          .data[["Summary_Row"]]
+        ) |>
+        dplyr::transmute(
+          Priority        = .data[["Priority"]],
+          `Author / Year` = .data[["Author_Year"]],
+          `Study ID`      = .data[["Study_ID"]],
+          `Sheet Row`     = .data[["Summary_Row"]],
+          `Check Status`  = .data[["Status_Raw"]],
+          `Summary Sheet` = .data[["Sum_Display"]],
+          .ext_col_tmp    = .data[["Ext_Display"]],
+          `Diff (%)`      = .data[["Diff_Display"]],
+          `Audit Note`    = .data[["Note_Text"]]
+        )
+      names(row_tb)[names(row_tb) == ".ext_col_tmp"] <- ext_col_lbl
+
+      row_issues_tb <- dplyr::transmute(
+        row_flagged_tb,
+        Priority         = .data[["Priority"]],
+        Issue_Type       = "Summary vs. Extended sheet mismatch",
+        Study_ID         = .data[["Study_ID"]],
+        Ref_Code         = .data[["Summary_Row"]],
+        What_We_Noticed  = paste0("Conversion check flagged (", .data[["Status_Raw"]], "): ", .data[["Note_Text"]]),
+        Suggested_Action = "Compare Summary and Extended extraction sheets and conversion factor against the published paper."
+      )
+    }
+  }
+
+  # --- 3B. Paper-level Currency / CPI / PPP index audit (stage3_ls$paper_conversion_tb + visual_compare_tb) ---
+  vc_paper_tb <- if (has_vc) {
+    dplyr::tibble(
+      Study_ID  = as.character(vc_tb[["Paper_id"]]),
+      Orig_Curr = get_safe_col_chr(vc_tb, "Source_Currency"),
+      Orig_Yr   = get_safe_col_chr(vc_tb, "Source_Price_Year"),
+      Tgt_Curr  = get_safe_col_chr(vc_tb, "Target_Currency"),
+      Tgt_Yr    = get_safe_col_chr(vc_tb, "Target_Price_Year"),
+      PY_Src    = get_safe_col_chr(vc_tb, "Price_Year_Source"),
+      Conv_Type = get_safe_col_chr(vc_tb, "Conversion_Type"),
+      Idx_Track = get_safe_col_chr(vc_tb, "Conversion_Index_Track"),
+      CF_Src    = get_safe_col_chr(vc_tb, "Conversion_Factor_Source"),
+      Harm_Flag = get_safe_col_chr(vc_tb, "Harmonisation_Flag"),
+      VC_Fac    = get_safe_col_num(vc_tb, "Conversion_Factor_Applied")
+    ) |>
+      dplyr::group_by(.data[["Study_ID"]]) |>
+      dplyr::summarise(
+        VC_Orig_Curr = collapse_chr(.data[["Orig_Curr"]], NA_character_),
+        VC_Orig_Yr   = collapse_chr(.data[["Orig_Yr"]],   NA_character_),
+        VC_Tgt_Curr  = collapse_chr(.data[["Tgt_Curr"]],  NA_character_),
+        VC_Tgt_Yr    = collapse_chr(.data[["Tgt_Yr"]],    NA_character_),
+        PY_Src       = collapse_chr(.data[["PY_Src"]],    NA_character_),
+        Conv_Type    = collapse_chr(.data[["Conv_Type"]], NA_character_),
+        Idx_Track    = collapse_chr(.data[["Idx_Track"]], NA_character_),
+        CF_Src       = collapse_chr(.data[["CF_Src"]],    NA_character_),
+        Harm_Flag    = collapse_chr(.data[["Harm_Flag"]], NA_character_),
+        VC_Fac_Disp  = collapse_fac(.data[["VC_Fac"]]),
+        .groups      = "drop"
+      )
+  } else {
+    dplyr::tibble(
+      Study_ID = character(0), VC_Orig_Curr = character(0), VC_Orig_Yr = character(0),
+      VC_Tgt_Curr = character(0), VC_Tgt_Yr = character(0), PY_Src = character(0),
+      Conv_Type = character(0), Idx_Track = character(0), CF_Src = character(0),
+      Harm_Flag = character(0), VC_Fac_Disp = character(0)
+    )
+  }
+
+  has_pc <- !is.null(pc_tb) && is.data.frame(pc_tb) && nrow(pc_tb) > 0L && "Paper_id" %in% names(pc_tb)
+  paper_tb <- if (has_pc) {
+    h_fac <- get_safe_col_num(pc_tb, "Health_Combined_Factor")
+    g_fac <- get_safe_col_num(pc_tb, "General_Combined_Factor")
+    dplyr::tibble(
+      Study_ID      = as.character(pc_tb[["Paper_id"]]),
+      PC_Orig_Curr  = get_safe_col_chr(pc_tb, "Source_Currency"),
+      PC_Orig_Yr    = get_safe_col_chr(pc_tb, "Source_Price_Year"),
+      PC_Tgt_Curr   = get_safe_col_chr(pc_tb, "Target_Currency"),
+      PC_Tgt_Yr     = get_safe_col_chr(pc_tb, "Target_Price_Year"),
+      Health_Idx_St = get_safe_col_chr(pc_tb, "Health_Index_Status"),
+      Gen_Idx_St    = get_safe_col_chr(pc_tb, "General_Index_Status"),
+      Health_FB_Lgl = if ("Health_Index_Fallback_Lgl" %in% names(pc_tb)) {
+        dplyr::coalesce(as.logical(pc_tb[["Health_Index_Fallback_Lgl"]]), FALSE)
+      } else {
+        rep(FALSE, nrow(pc_tb))
+      },
+      Adj_Dir       = get_safe_col_chr(pc_tb, "Adjustment_Direction"),
+      CCEMG_Method  = get_safe_col_chr(pc_tb, "CCEMG_Method"),
+      PC_Fac_Num    = dplyr::coalesce(h_fac, g_fac)
+    ) |>
+      dplyr::distinct(.data[["Study_ID"]], .keep_all = TRUE) |>
+      dplyr::left_join(vc_paper_tb, by = "Study_ID") |>
+      dplyr::mutate(
+        Orig_Curr   = dplyr::coalesce(.data[["PC_Orig_Curr"]], .data[["VC_Orig_Curr"]], "Not stated"),
+        Orig_Yr     = dplyr::coalesce(.data[["PC_Orig_Yr"]],   .data[["VC_Orig_Yr"]],   "Not stated"),
+        Tgt_Curr    = dplyr::coalesce(.data[["PC_Tgt_Curr"]],  .data[["VC_Tgt_Curr"]],  target_curr_1L_chr),
+        Tgt_Yr      = dplyr::coalesce(.data[["PC_Tgt_Yr"]],    .data[["VC_Tgt_Yr"]],    target_yr_1L_chr),
+        Factor_Disp = dplyr::if_else(!is.na(.data[["PC_Fac_Num"]]), formatC(.data[["PC_Fac_Num"]], format = "f", digits = 3L), dplyr::coalesce(.data[["VC_Fac_Disp"]], "—"))
+      )
+  } else if (nrow(vc_paper_tb) > 0L) {
+    vc_paper_tb |>
+      dplyr::mutate(
+        Orig_Curr     = dplyr::coalesce(.data[["VC_Orig_Curr"]], "Not stated"),
+        Orig_Yr       = dplyr::coalesce(.data[["VC_Orig_Yr"]],   "Not stated"),
+        Tgt_Curr      = dplyr::coalesce(.data[["VC_Tgt_Curr"]],  target_curr_1L_chr),
+        Tgt_Yr        = dplyr::coalesce(.data[["VC_Tgt_Yr"]],    target_yr_1L_chr),
+        Health_Idx_St = NA_character_,
+        Gen_Idx_St    = NA_character_,
+        Health_FB_Lgl = FALSE,
+        Adj_Dir       = NA_character_,
+        CCEMG_Method  = NA_character_,
+        Factor_Disp   = dplyr::coalesce(.data[["VC_Fac_Disp"]], "—")
+      )
+  } else {
+    dplyr::tibble()
+  }
+
+  if (nrow(paper_tb) > 0L) {
+    paper_tb <- paper_tb |>
+      dplyr::left_join(dplyr::select(author_year_tb, "Study_ID", "Author_Year"), by = "Study_ID") |>
+      dplyr::mutate(
+        Author_Year = dplyr::coalesce(.data[["Author_Year"]], paste0("Study ", .data[["Study_ID"]])),
+        Target_Lbl  = paste(.data[["Tgt_Yr"]], .data[["Tgt_Curr"]])
+      )
+
+    extra_med_lgl <- if (is.function(extra_med_idx_fn)) {
+      dplyr::coalesce(as.logical(extra_med_idx_fn(paper_tb)), FALSE)
+    } else {
+      rep(FALSE, nrow(paper_tb))
+    }
+
+    h_st   <- dplyr::coalesce(paper_tb[["Health_Idx_St"]], "")
+    g_st   <- dplyr::coalesce(paper_tb[["Gen_Idx_St"]],    "")
+    cf_src <- dplyr::coalesce(paper_tb[["CF_Src"]],        "")
+    h_flag <- dplyr::coalesce(paper_tb[["Harm_Flag"]],     "")
+
+    is_idx_high <- grepl("missing|fail|error", h_st, ignore.case = TRUE) |
+      grepl("missing|fail|error", g_st, ignore.case = TRUE) |
+      grepl("pending|missing|fail|error", cf_src, ignore.case = TRUE)
+    is_proj_med <- isTRUE(flag_projected_idx_1L_lgl) &
+      (grepl("projected", h_st, ignore.case = TRUE) | grepl("projected", g_st, ignore.case = TRUE))
+    is_appr_med <- isTRUE(flag_approx_ci_1L_lgl) &
+      grepl("SOCIETAL_CI_APPROX_GENERAL_INDEX", h_flag, fixed = TRUE)
+
+    idx_raw_tb <- paper_tb |>
+      dplyr::mutate(
+        Priority = dplyr::case_when(
+          is_idx_high                 ~ "High - Check Source",
+          is_proj_med | is_appr_med   ~ "Medium - Review",
+          extra_med_lgl               ~ "Medium - Review",
+          TRUE                        ~ "OK"
+        ),
+        Flag_Text = dplyr::case_when(
+          grepl("missing", h_st, ignore.case = TRUE) | grepl("pending", cf_src, ignore.case = TRUE) ~ "Missing official PPP/CPI",
+          is_proj_med & grepl("projected", h_st, ignore.case = TRUE) ~ gsub("_", " ", h_st, fixed = TRUE),
+          is_proj_med                                                ~ gsub("_", " ", g_st, fixed = TRUE),
+          is_appr_med                                                ~ "Societal CI approx (general index)",
+          extra_med_lgl                                              ~ "Custom index review flag",
+          TRUE                                                       ~ "OK"
+        ),
+        Note_Text = trimws(paste0(
+          ifelse(!is.na(.data[["Adj_Dir"]]),   paste0("Dir: ", .data[["Adj_Dir"]]), ""),
+          ifelse(!is.na(.data[["Conv_Type"]]), paste0(" | Type: ", .data[["Conv_Type"]]), ""),
+          ifelse(!is.na(.data[["PY_Src"]]),    paste0(" | Price yr src: ", .data[["PY_Src"]]), ""),
+          ifelse(!is.na(.data[["Idx_Track"]]), paste0(" | Track: ", .data[["Idx_Track"]]), ""),
+          ifelse(.data[["Health_FB_Lgl"]],     " | Health index fallback used", ""),
+          ifelse(!is.na(.data[["Harm_Flag"]]), paste0(" | Harmonisation: ", .data[["Harm_Flag"]]), "")
+        ))
+      ) |>
+      dplyr::mutate(Note_Text = sub("^\\s*\\|\\s*", "", .data[["Note_Text"]]))
+
+    n_idx_high <- as.integer(sum(idx_raw_tb[["Priority"]] == "High - Check Source"))
+    n_idx_med  <- as.integer(sum(idx_raw_tb[["Priority"]] == "Medium - Review"))
+
+    idx_tb <- idx_raw_tb |>
+      dplyr::arrange(
+        dplyr::coalesce(match(.data[["Priority"]], c("High - Check Source", "Medium - Review", "OK")), 99L),
+        .data[["Author_Year"]]
+      ) |>
+      dplyr::transmute(
+        `Index Flag`        = .data[["Priority"]],
+        `Author / Year`     = .data[["Author_Year"]],
+        `Study ID`          = .data[["Study_ID"]],
+        `Original Currency` = .data[["Orig_Curr"]],
+        `Price Year`        = .data[["Orig_Yr"]],
+        `Target Basis`      = .data[["Target_Lbl"]],
+        `Conversion Factor` = .data[["Factor_Disp"]],
+        `Flag Detail`       = .data[["Flag_Text"]],
+        `Notes`             = ifelse(nzchar(.data[["Note_Text"]]), .data[["Note_Text"]], "—")
+      )
+
+    idx_flagged <- dplyr::filter(idx_raw_tb, .data[["Priority"]] != "OK")
+    if (nrow(idx_flagged) > 0L) {
+      idx_issues_tb <- dplyr::transmute(
+        idx_flagged,
+        Priority         = .data[["Priority"]],
+        Issue_Type       = "Currency / CPI / PPP index flag",
+        Study_ID         = .data[["Study_ID"]],
+        Ref_Code         = "Conversion",
+        What_We_Noticed  = paste0(.data[["Orig_Curr"]], " (", .data[["Orig_Yr"]], ") -> ", .data[["Target_Lbl"]], ": ", .data[["Flag_Text"]], " — ", .data[["Note_Text"]]),
+        Suggested_Action = "Confirm original currency, price year, and PPP/CPI conversion factor against the source paper."
+      )
+    }
+  }
+
+  # --- Generic schema_report_tb + review_gates warnings for Tab 2 ---
+  gate_list <- list()
+
+  if (!is.null(sr_tb) && is.data.frame(sr_tb) && nrow(sr_tb) > 0L && "Status" %in% names(sr_tb)) {
+    sr_warn <- dplyr::filter(
+      sr_tb,
+      grepl("warn|fail|err", dplyr::coalesce(as.character(.data[["Status"]]), ""), ignore.case = TRUE)
+    )
+    if (nrow(sr_warn) > 0L) {
+      sr_rows <- lapply(seq_len(nrow(sr_warn)), function(i) {
+        can_1L <- dplyr::coalesce(as.character(sr_warn[["Canonical"]][i]), "Schema check")
+        sht_1L <- dplyr::coalesce(as.character(sr_warn[["Sheet"]][i]),     "schema")
+        req_l  <- dplyr::coalesce(as.logical(sr_warn[["Required"]][i]),    FALSE)
+        mc_raw <- dplyr::coalesce(as.character(sr_warn[["Matched_Col"]][i]), "")
+        toks   <- trimws(unlist(strsplit(mc_raw, ",", fixed = TRUE)))
+        toks   <- toks[nzchar(toks)]
+        is_ids <- length(toks) > 0L && all(grepl("^\\d+\\z", toks, perl = TRUE))
+        is_cit <- grepl("author_year", can_1L, ignore.case = TRUE)
+        prio_1 <- if (isTRUE(req_l) || is_cit) "High - Check Source" else "Medium - Review"
+        if (is_ids) {
+          dplyr::tibble(
+            Priority         = rep(prio_1, length(toks)),
+            Issue_Type       = rep(paste0("Schema warning: ", gsub("_", " ", can_1L, fixed = TRUE)), length(toks)),
+            Study_ID         = toks,
+            Ref_Code         = rep(if (is_cit) "Citation" else "Schema", length(toks)),
+            What_We_Noticed  = rep(sprintf("Cross-sheet check '%s' (%s) flagged study ID %s.", can_1L, sht_1L, mc_raw), length(toks)),
+            Suggested_Action = rep("Reconcile metadata and extraction sheets against the published paper.", length(toks))
+          )
+        } else {
+          dplyr::tibble(
+            Priority         = prio_1,
+            Issue_Type       = paste0("Schema warning: ", gsub("_", " ", can_1L, fixed = TRUE)),
+            Study_ID         = "ALL",
+            Ref_Code         = "Schema",
+            What_We_Noticed  = sprintf("Schema check '%s' (%s) returned WARNING (%s).", can_1L, sht_1L, ifelse(nzchar(mc_raw), mc_raw, "check sheet")),
+            Suggested_Action = "Inspect extraction sheet headers and cross-sheet parity."
+          )
+        }
+      })
+      gate_list[["schema"]] <- dplyr::bind_rows(sr_rows)
+    }
+  }
+
+  g1_tb <- rg_ls[["gate1_ontology_and_grain"]][["warning_queue_tb"]]
+  if (!is.null(g1_tb) && is.data.frame(g1_tb) && nrow(g1_tb) > 0L && "Paper_id" %in% names(g1_tb)) {
+    sr_v <- get_safe_col_chr(g1_tb, ".summary_row_id")
+    iv_v <- dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(g1_tb, "Final_Intervention")), "Not stated")
+    cp_v <- dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(g1_tb, "Final_Comparator")),   "Not stated")
+    gate_list[["gate1"]] <- dplyr::tibble(
+      Priority         = "Medium - Review",
+      Issue_Type       = "Ontology / grain warning (Gate 1)",
+      Study_ID         = as.character(g1_tb[["Paper_id"]]),
+      Ref_Code         = ifelse(!is.na(sr_v) & nzchar(sr_v), paste0("Row ", sr_v), "Gate 1"),
+      What_We_Noticed  = paste0("Gate 1 warning queue flagged comparison: ", iv_v, " vs. ", cp_v, "."),
+      Suggested_Action = "Verify perspective, horizon, and arm granularity in the source extraction sheet."
+    )
+  }
+
+  g2_tb <- rg_ls[["gate2_extraction_qa"]][["flagged_audit_tb"]]
+  if (!is.null(g2_tb) && is.data.frame(g2_tb) && nrow(g2_tb) > 0L && "Paper_id" %in% names(g2_tb)) {
+    qa_v  <- dplyr::coalesce(get_safe_col_chr(g2_tb, "QA_Flags", ""), "")
+    g2_tb <- g2_tb[!grepl("REVIEWER_CONVERSION_", qa_v, fixed = TRUE), , drop = FALSE]
+    if (nrow(g2_tb) > 0L) {
+      sr_v <- get_safe_col_chr(g2_tb, ".summary_row_id")
+      qa_k <- dplyr::coalesce(get_safe_col_chr(g2_tb, "QA_Flags"), "QA flag")
+      gate_list[["gate2"]] <- dplyr::tibble(
+        Priority         = "Medium - Review",
+        Issue_Type       = "Extraction QA tie / ambiguity (Gate 2)",
+        Study_ID         = as.character(g2_tb[["Paper_id"]]),
+        Ref_Code         = ifelse(!is.na(sr_v) & nzchar(sr_v), paste0("Row ", sr_v), "Gate 2"),
+        What_We_Noticed  = paste0("Summary-to-Extended matching flagged: ", qa_k, "."),
+        Suggested_Action = "Confirm the matched Extended sheet row corresponds to the right arm and outcome."
+      )
+    }
+  }
+
+  g3_tb <- rg_ls[["gate3_pricing_meta"]][["pricing_issues_tb"]]
+  if (!is.null(g3_tb) && is.data.frame(g3_tb) && nrow(g3_tb) > 0L && "Paper_id" %in% names(g3_tb)) {
+    c_src  <- dplyr::coalesce(get_safe_col_chr(g3_tb, "Currency_Source"), "")
+    p_src  <- dplyr::coalesce(get_safe_col_chr(g3_tb, "Price_Year_Source"), "")
+    py_mis <- if ("Price_Year_Mismatch_Lgl" %in% names(g3_tb)) {
+      dplyr::coalesce(as.logical(g3_tb[["Price_Year_Mismatch_Lgl"]]), FALSE)
+    } else {
+      rep(FALSE, nrow(g3_tb))
+    }
+    ev_v <- dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(g3_tb, "Price_Year_Evidence")), "—")
+    is_g3_hi <- (c_src == "Missing") | py_mis
+    gate_list[["gate3"]] <- dplyr::tibble(
+      Priority         = ifelse(is_g3_hi, "High - Check Source", "Medium - Review"),
+      Issue_Type       = "Pricing metadata issue (Gate 3)",
+      Study_ID         = as.character(g3_tb[["Paper_id"]]),
+      Ref_Code         = "Pricing",
+      What_We_Noticed  = paste0(
+        "Currency src: ", ifelse(nzchar(c_src), c_src, "—"),
+        " | Price yr src: ", ifelse(nzchar(p_src), p_src, "—"),
+        " | Evidence: ", ev_v
+      ),
+      Suggested_Action = "Confirm source currency and price year in the paper / extraction sheet."
+    )
+  }
+
+  gate_issues_tb <- if (length(gate_list) > 0L) dplyr::bind_rows(gate_list) else empty_issue_tb
+
+  list(
+    row_tb         = row_tb,
+    idx_tb         = idx_tb,
+    row_issues_tb  = row_issues_tb,
+    idx_issues_tb  = idx_issues_tb,
+    gate_issues_tb = gate_issues_tb,
+    n_row_high     = n_row_high,
+    n_row_med      = n_row_med,
+    n_idx_high     = n_idx_high,
+    n_idx_med      = n_idx_med,
+    target_lbl_1L  = target_lbl_1L
+  )
+}
+
+#' Make unified Data Input Issues queue (library-ready; accepts optional manual notes)
+#' @param base_tb Reviewer base tibble from `transform_reviewer_base_tb()`.
+#' @param conv_ls Output from `make_currency_conv_ls()`.
+#' @param author_year_tb One-row-per-study Author / Year lookup.
+#' @param manual_notes_tb Optional project-specific tibble of logged review notes with columns:
+#'   `Priority`, `Issue_Type`, `Study_ID`, `Ref_Code`, `What_We_Noticed`, `Suggested_Action`.
+#' @param flag_citation_diffs_1L_lgl Logical; automatically flag studies where metadata and
+#'   source-sheet `Author_Year` strings differ.
+#' @param exclude_issue_type_1L_chr Issue-type label for rows flagged by `Is_Excluded_Interv_lgl`.
+#' @return Sorted reviewer-facing triage tibble.
+#' @export
+make_data_input_issues_tb <- function(base_tb,
+                                      conv_ls,
+                                      author_year_tb,
+                                      manual_notes_tb            = NULL,
+                                      flag_citation_diffs_1L_lgl = TRUE,
+                                      exclude_issue_type_1L_chr  = "Medication-only intervention (excluded)") {
+  req_cols <- c("Priority", "Issue_Type", "Study_ID", "Ref_Code", "What_We_Noticed", "Suggested_Action")
+  notes_list <- list()
+
+  if (!is.null(manual_notes_tb) && is.data.frame(manual_notes_tb) && nrow(manual_notes_tb) > 0L) {
+    miss_cols <- setdiff(req_cols, names(manual_notes_tb))
+    if (length(miss_cols) > 0L) {
+      stop("`manual_notes_tb` is missing required column(s): ", paste(miss_cols, collapse = ", "), call. = FALSE)
+    }
+    notes_list[[length(notes_list) + 1L]] <- dplyr::mutate(
+      dplyr::select(manual_notes_tb, dplyr::all_of(req_cols)),
+      dplyr::across(dplyr::everything(), as.character)
+    )
+  }
+
+  if (isTRUE(flag_citation_diffs_1L_lgl) &&
+      all(c("Author_Year_Meta", "Author_Year_Src") %in% names(author_year_tb))) {
+    cit_diff <- author_year_tb |>
+      dplyr::filter(
+        !is.na(.data[["Author_Year_Meta"]]),
+        !is.na(.data[["Author_Year_Src"]]),
+        stringr::str_squish(.data[["Author_Year_Meta"]]) != stringr::str_squish(.data[["Author_Year_Src"]])
+      )
+    if (nrow(cit_diff) > 0L) {
+      notes_list[[length(notes_list) + 1L]] <- dplyr::transmute(
+        cit_diff,
+        Priority         = "High - Check Source",
+        Issue_Type       = "Citation mismatch",
+        Study_ID         = as.character(.data[["Study_ID"]]),
+        Ref_Code         = "Citation",
+        What_We_Noticed  = sprintf("Metadata table lists '%s', while extraction sheet lists '%s'.",
+                                   .data[["Author_Year_Meta"]], .data[["Author_Year_Src"]]),
+        Suggested_Action = "Verify the preferred Author / Year citation so report tables and references match."
+      )
+    }
+  }
+
+  manual_tb <- if (length(notes_list) > 0L) {
+    dplyr::bind_rows(notes_list)
+  } else {
+    dplyr::tibble(
+      Priority = character(0), Issue_Type = character(0), Study_ID = character(0),
+      Ref_Code = character(0), What_We_Noticed = character(0), Suggested_Action = character(0)
+    )
+  }
+
+  ctx_lookup <- function(id_1L) {
+    sub <- dplyr::filter(base_tb, .data[["Study_ID"]] == id_1L)
+    ay  <- get_first_nonblank_chr(
+      author_year_tb[["Author_Year"]][author_year_tb[["Study_ID"]] == id_1L],
+      paste0("Study ", id_1L)
+    )
+    if (nrow(sub) == 0L) {
+      return(list(ay = ay, comp = "Whole study", persp = "—", hor = "—", ext = "—"))
+    }
+    src_vals <- sub[["Source_Extract"]]
+    exts     <- unique(src_vals[!is.na(src_vals) & src_vals != "—"])
+    list(
+      ay    = ay,
+      comp  = paste(utils::head(sort(unique(sub[["Comparison"]])), 2L), collapse = "; "),
+      persp = paste(sort(unique(sub[["Perspective"]])), collapse = ", "),
+      hor   = paste(utils::head(sort(unique(sub[["Time_Horizon"]])), 2L), collapse = ", "),
+      ext   = if (length(exts) > 0L) exts[1L] else "—"
+    )
+  }
+
+  enrich_study_issues <- function(tb_in, origin_1L) {
+    if (is.null(tb_in) || !is.data.frame(tb_in) || nrow(tb_in) == 0L) return(dplyr::tibble())
+    ctx_res <- lapply(tb_in[["Study_ID"]], ctx_lookup)
+    tb_in |>
+      dplyr::mutate(
+        Author_Year         = vapply(ctx_res, `[[`, character(1L), "ay"),
+        Comparison          = dplyr::if_else(dplyr::coalesce(.data[["Ref_Code"]] == "Citation", FALSE), "Whole study (citation)", vapply(ctx_res, `[[`, character(1L), "comp")),
+        Perspective         = dplyr::if_else(dplyr::coalesce(.data[["Ref_Code"]] == "Citation", FALSE), "All", vapply(ctx_res, `[[`, character(1L), "persp")),
+        Time_Horizon        = dplyr::if_else(dplyr::coalesce(.data[["Ref_Code"]] == "Citation", FALSE), "All", vapply(ctx_res, `[[`, character(1L), "hor")),
+        Extracted_Result    = "See study rows / summary cell ->",
+        Reviewer_Verdict    = "—",
+        Auto_Verdict        = "—",
+        Source_Extract      = vapply(ctx_res, `[[`, character(1L), "ext"),
+        N_Dropped_Tier0_int = NA_integer_,
+        N_Dropped_Tier1_int = NA_integer_,
+        N_Dropped_Tier2_int = NA_integer_,
+        Interv_View_Lbl     = "Yes",
+        Primary_View_Lbl    = "Yes",
+        Priority_View_Lbl   = "Yes",
+        Record_Tier_Key     = "T0_INTERVENTION T1_PRIMARY T2_PRIORITY T3_ALL",
+        Origin              = origin_1L
+      )
+  }
+
+  gate_raw_tb <- conv_ls[["gate_issues_tb"]]
+  if (!is.null(gate_raw_tb) && is.data.frame(gate_raw_tb) && nrow(gate_raw_tb) > 0L && nrow(manual_tb) > 0L) {
+    cit_ids <- manual_tb[["Study_ID"]][dplyr::coalesce(manual_tb[["Ref_Code"]] == "Citation", FALSE)]
+    if (length(cit_ids) > 0L) {
+      gate_raw_tb <- dplyr::filter(
+        gate_raw_tb,
+        !(dplyr::coalesce(.data[["Ref_Code"]] == "Citation", FALSE) & .data[["Study_ID"]] %in% cit_ids)
+      )
+    }
+  }
+
+  manual_full_tb <- enrich_study_issues(manual_tb,                "Logged Review Note")
+  comp_issues_tb <- enrich_study_issues(conv_ls[["row_issues_tb"]], "Sheet Mismatch")
+  idx_issues_tb  <- enrich_study_issues(conv_ls[["idx_issues_tb"]], "Conversion Index")
+  gate_full_tb   <- enrich_study_issues(gate_raw_tb,                "Auto Extraction Check")
+
+  # Dynamic row-level extraction / parsing flags derived directly from base_tb
+  make_dyn_block <- function(sub_tb, prio_1L, type_1L, noticed_chr, action_1L) {
+    if (nrow(sub_tb) == 0L) return(dplyr::tibble())
+    dplyr::transmute(
+      sub_tb,
+      Priority            = prio_1L,
+      Origin              = "Auto Extraction Check",
+      Issue_Type          = type_1L,
+      Author_Year         = .data[["Author_Year"]],
+      Study_ID            = .data[["Study_ID"]],
+      Ref_Code            = .data[["Sheet_Row"]],
+      Comparison          = .data[["Comparison"]],
+      Perspective         = .data[["Perspective"]],
+      Time_Horizon        = .data[["Time_Horizon"]],
+      Extracted_Result    = .data[["Extracted_Result"]],
+      Reviewer_Verdict    = .data[["Reviewer_Verdict"]],
+      Auto_Verdict        = .data[["Auto_Verdict"]],
+      What_We_Noticed     = noticed_chr,
+      Suggested_Action    = action_1L,
+      Source_Extract      = .data[["Source_Extract"]],
+      N_Dropped_Tier0_int = .data[["N_Dropped_Tier0_int"]],
+      N_Dropped_Tier1_int = .data[["N_Dropped_Tier1_int"]],
+      N_Dropped_Tier2_int = .data[["N_Dropped_Tier2_int"]],
+      Interv_View_Lbl     = .data[["Interv_View_Lbl"]],
+      Primary_View_Lbl    = .data[["Primary_View_Lbl"]],
+      Priority_View_Lbl   = .data[["Priority_View_Lbl"]],
+      Record_Tier_Key     = .data[["Record_Tier_Key"]]
+    )
+  }
+
+  excl_sub <- dplyr::filter(base_tb, .data[["Is_Excluded_Interv_lgl"]])
+  neg_sub  <- dplyr::filter(base_tb, !.data[["Is_Excluded_Interv_lgl"]], .data[["Review_Status"]] == "Action: Check negative ICER sign")
+  rng_sub  <- dplyr::filter(base_tb, !.data[["Is_Excluded_Interv_lgl"]], .data[["Range_In_CI_lgl"]])
+  prb_sub  <- dplyr::filter(base_tb, !.data[["Is_Excluded_Interv_lgl"]], .data[["Prob_Missed_lgl"]])
+  unt_sub  <- dplyr::filter(base_tb, !.data[["Is_Excluded_Interv_lgl"]], .data[["Review_Status"]] == "Action: Confirm outcome unit")
+  blk_sub  <- dplyr::filter(base_tb, !.data[["Is_Excluded_Interv_lgl"]], .data[["Extracted_Result"]] == "(blank)")
+
+  keep_cols <- c(
+    "Priority", "Origin", "Issue_Type", "Author_Year", "Study_ID", "Ref_Code",
+    "Comparison", "Perspective", "Time_Horizon", "Extracted_Result",
+    "Reviewer_Verdict", "Auto_Verdict", "What_We_Noticed", "Suggested_Action",
+    "Source_Extract", "N_Dropped_Tier0_int", "N_Dropped_Tier1_int", "N_Dropped_Tier2_int",
+    "Interv_View_Lbl", "Primary_View_Lbl", "Priority_View_Lbl", "Record_Tier_Key"
+  )
+
+  empty_schema <- dplyr::tibble(
+    Priority = character(0), Origin = character(0), Issue_Type = character(0),
+    Author_Year = character(0), Study_ID = character(0), Ref_Code = character(0),
+    Comparison = character(0), Perspective = character(0), Time_Horizon = character(0),
+    Extracted_Result = character(0), Reviewer_Verdict = character(0), Auto_Verdict = character(0),
+    What_We_Noticed = character(0), Suggested_Action = character(0), Source_Extract = character(0),
+    N_Dropped_Tier0_int = integer(0), N_Dropped_Tier1_int = integer(0), N_Dropped_Tier2_int = integer(0),
+    Interv_View_Lbl = character(0), Primary_View_Lbl = character(0), Priority_View_Lbl = character(0),
+    Record_Tier_Key = character(0)
+  )
+
+  dyn_tb <- dplyr::bind_rows(
+    empty_schema,
+    make_dyn_block(
+      excl_sub, "High - Check Source", exclude_issue_type_1L_chr,
+      paste0("Intervention '", excl_sub[["Intervention"]], "' matched out-of-scope exclusion criteria and was removed from 1/Interv, 1/Comp, and Priority tiers."),
+      "Confirm this arm is out of scope; if it includes a non-medication component, clarify the intervention label in the extraction sheet."
+    ),
+    make_dyn_block(
+      neg_sub, "High - Check Source", "Negative ICER sign ambiguous",
+      neg_sub[["Why_Flagged"]],
+      "Check paper to confirm whether the negative ICER reflects cost-saving (Dominant) or worse outcomes (Dominated / south-west quadrant)."
+    ),
+    make_dyn_block(
+      blk_sub, "High - Check Source", "Blank extracted result",
+      "Extracted result text is blank for this row.",
+      "Verify whether a numeric or qualitative result exists in the original summary cell or paper."
+    ),
+    make_dyn_block(
+      rng_sub, "Medium - Review", "Range parsed as 95% CI",
+      "Text contains 'X to Y' without explicit CI/CrI wording; parser read the endpoints as a 95% CI.",
+      "Verify in paper whether the range is a 95% CI or a sensitivity/subgroup range."
+    ),
+    make_dyn_block(
+      prb_sub, "Medium - Review", "Probability in text not parsed",
+      "Result text mentions probability/chance, but no numeric CE probability was parsed into the structured column.",
+      "Check original summary cell and confirm whether a CEAC probability should be extracted."
+    ),
+    make_dyn_block(
+      unt_sub, "Medium - Review", "Outcome unit not detected",
+      "Outcome measure (e.g., QALY/DALY vs. clinical unit) could not be inferred from structured columns or result text.",
+      "Confirm the denominator unit in the extraction sheet so automated WTP thresholds can apply where appropriate."
+    )
+  )
+
+  prio_ord <- c("High - Check Source", "Medium - Review", "Low - Info / Resolved")
+  orig_ord <- c("Logged Review Note", "Sheet Mismatch", "Conversion Index", "Auto Extraction Check")
+
+  out_tb <- dplyr::bind_rows(
+    if (nrow(manual_full_tb) > 0L) dplyr::select(manual_full_tb, dplyr::all_of(keep_cols)) else dplyr::tibble(),
+    if (nrow(comp_issues_tb) > 0L) dplyr::select(comp_issues_tb, dplyr::all_of(keep_cols)) else dplyr::tibble(),
+    if (nrow(idx_issues_tb)  > 0L) dplyr::select(idx_issues_tb,  dplyr::all_of(keep_cols)) else dplyr::tibble(),
+    if (nrow(gate_full_tb)   > 0L) dplyr::select(gate_full_tb,   dplyr::all_of(keep_cols)) else dplyr::tibble(),
+    dyn_tb
+  ) |>
+    dplyr::mutate(
+      .pord = dplyr::coalesce(match(.data[["Priority"]], prio_ord), 99L),
+      .oord = dplyr::coalesce(match(.data[["Origin"]],   orig_ord), 99L)
+    ) |>
+    dplyr::arrange(.data[[".pord"]], .data[[".oord"]], .data[["Issue_Type"]], .data[["Author_Year"]], .data[["Ref_Code"]]) |>
+    dplyr::select(-".pord", -".oord") |>
+    dplyr::rename(
+      `Flag Source`                              = "Origin",
+      `Issue Type`                               = "Issue_Type",
+      `Author / Year`                            = "Author_Year",
+      `Study ID`                                 = "Study_ID",
+      `Sheet Row / Ref`                          = "Ref_Code",
+      `Comparison (Intervention vs. Comparator)` = "Comparison",
+      `Time Horizon`                             = "Time_Horizon",
+      `Extracted Result`                         = "Extracted_Result",
+      `Reviewer Verdict`                         = "Reviewer_Verdict",
+      `Auto Verdict`                             = "Auto_Verdict",
+      `What We Noticed`                          = "What_We_Noticed",
+      `Suggested Action`                         = "Suggested_Action",
+      `Original Summary Cell`                    = "Source_Extract",
+      `Primary (1/Interv)`                       = "Interv_View_Lbl",
+      `Primary (1/Comp)`                         = "Primary_View_Lbl",
+      `In Priority Set`                          = "Priority_View_Lbl"
+    )
+
+  out_tb
 }
 
 #' Run objective data & extraction QA checks for Report 2
@@ -2133,6 +3601,41 @@ make_formatted_n_pct <- function(n_int, denom_int) {
   )
 }
 
+#' Make Tab 8 Full Reference Dataset table
+#' @param base_tb Reviewer base tibble.
+#' @param prio_subset_lbl_1L_chr Optional display header for priority-perspective subset column.
+#' @return Full reference tibble preserving `Record_Tier_Key` for 4-tier switching.
+#' @export
+make_full_reference_tb <- function(base_tb, prio_subset_lbl_1L_chr = NULL) {
+  ord_tb <- dplyr::arrange(base_tb, .data[["Author_Year"]], .data[["Study_ID"]], .data[["Sheet_Row"]])
+  out_tb <- dplyr::transmute(
+    ord_tb,
+    `Author / Year`                            = .data[["Author_Year"]],
+    `Study ID`                                 = .data[["Study_ID"]],
+    `Intervention`                             = .data[["Intervention"]],
+    `Comparator`                               = .data[["Comparator"]],
+    `Comparison (Intervention vs. Comparator)` = .data[["Comparison"]],
+    `Perspective`                              = .data[["Perspective"]],
+    `Time Horizon`                             = .data[["Time_Horizon"]],
+    `Evaluation Type`                          = .data[["EE_Type"]],
+    `Outcome / Metric`                         = .data[["Outcome_Metric"]],
+    `Extracted Result`                         = .data[["Extracted_Result"]],
+    `Reviewer Verdict`                         = .data[["Reviewer_Verdict"]],
+    `Auto Verdict`                             = .data[["Auto_Verdict"]],
+    `Review Status`                            = .data[["Review_Status"]],
+    `Sheet Check`                              = .data[["Sheet_Check"]],
+    `Primary (1/Interv)`                       = .data[["Interv_View_Lbl"]],
+    `Primary (1/Comp)`                         = .data[["Primary_View_Lbl"]],
+    `In Priority Set`                          = .data[["Priority_View_Lbl"]],
+    `Tier-0 Selection Note`                    = .data[["Drop_Reason_Tier0"]],
+    `Original Summary Cell`                    = .data[["Source_Extract"]],
+    `Sheet Row`                                = .data[["Sheet_Row"]],
+    Record_Tier_Key                            = .data[["Record_Tier_Key"]]
+  )
+  add_optional_prio_col_tb(out_tb, ord_tb, prio_subset_lbl_1L_chr)
+}
+
+
 #' Audit Primary Grain Duplicate Conflicts
 #'
 #' Identifies rows sharing identical `grain_cols_chr` keys that exhibit conflicting values.
@@ -2737,6 +4240,116 @@ make_he_qa_audit_tb <- function(
     )))
 }
 
+#' Make dynamic column-header tooltip dictionary aligned with report parameters
+#' @param t_low_1L Lower WTP threshold (default `64000`).
+#' @param t_high_1L Upper WTP threshold (default `96000`).
+#' @param prob_cut_1L Minimum CE probability cut-off (default `0.60`).
+#' @param currency_sym_1L_chr Currency display symbol (default `"A$"`).
+#' @param target_lbl_1L_chr Target price-year and currency label (default `"2024 AUD"`).
+#' @param persp_order_lbl_1L_chr Active perspective priority order string.
+#' @param default_tier_1L_chr Active opening tier (`"interv"`, `"primary"`, `"priority"`, `"all"`).
+#' @param gt_high_not_ce_1L_lgl Logical; whether point estimates above `t_high_1L` force `Not CE`.
+#' @param prio_subset_lbl_1L_chr Optional priority-perspective subset column label (`NULL` omits tooltip).
+#' @param exclude_lbl_1L_chr Short noun phrase describing arms removed by `exclude_arm_fn`.
+#' @param extra_tips_ls Optional named list of project-specific tooltip overrides or additions.
+#' @return Named list mapping table column headers to plain-English hover tooltips.
+#' @export
+make_header_tips_ls <- function(t_low_1L               = 64000,
+                                t_high_1L              = 96000,
+                                prob_cut_1L            = 0.60,
+                                currency_sym_1L_chr    = paste0("A", intToUtf8(36L)),
+                                target_lbl_1L_chr      = "2024 AUD",
+                                persp_order_lbl_1L_chr = "Societal > Healthcare > Payer",
+                                default_tier_1L_chr    = "interv",
+                                gt_high_not_ce_1L_lgl  = FALSE,
+                                prio_subset_lbl_1L_chr = NULL,
+                                exclude_lbl_1L_chr     = "medication-only interventions",
+                                extra_tips_ls          = NULL) {
+  low_lbl  <- paste0(currency_sym_1L_chr, transform_fmt_amt_chr(t_low_1L))
+  high_lbl <- paste0(currency_sym_1L_chr, transform_fmt_amt_chr(t_high_1L))
+  prob_lbl <- paste0(round(100 * prob_cut_1L), "%")
+  def_note <- function(tier_1L) if (identical(default_tier_1L_chr, tier_1L)) " (Default opening view.)" else ""
+
+  gt_high_txt <- if (isTRUE(gt_high_not_ce_1L_lgl)) {
+    paste0(" Point estimates above ", high_lbl, " are scored Not CE under the upper-threshold rule.")
+  } else {
+    paste0(" Point estimates above ", high_lbl, " use probability/CI evidence against ", high_lbl, ".")
+  }
+
+  ext_col_name <- sprintf("Extended Cost (%s)", target_lbl_1L_chr)
+
+  tips_ls <- list(
+    `Record Set`                               = "Cohort slice shown in each row. One tier opens by default in interactive tabs.",
+    `Studies`                                  = "Unique Study IDs present in this record set.",
+    `Records`                                  = "Total extracted result rows retained in this record set.",
+    `Agreed`                                   = "Rows where the reviewer verdict matches the automated CE rules exactly.",
+    `Verify in Paper (No CI)`                  = "Plausible verdict match where no 95% CI or CE probability was extracted; verify uncertainty in the paper.",
+    `Disagreements`                            = "Rows where reviewer and automated verdicts conflict without a missing-CI allowance.",
+    `Other / Judgement / Not Scored`           = "Natural-unit results, ROI/BCR > 1 judgement calls, missing outcome units, or blank/not-reported rows.",
+    `Exact Agreement`                          = "Share of rows in this record set where Reviewer Verdict equals Auto Verdict.",
+    `Priority`                                 = "Review urgency: High (check source paper), Medium (verify assumption/parse), or Low (logged/resolved).",
+    `Flag Source`                              = "Origin of the flag: Logged Review Note, Sheet Mismatch, Conversion Index, or Auto Extraction Check.",
+    `Issue Type`                               = "Short category describing the extraction, currency, scope, or parsing issue.",
+    `Author / Year`                            = "Canonical citation label pulled from study metadata (falls back to source sheet if missing).",
+    `Study ID`                                 = "Unique paper identifier (Paper_id) linking rows to extraction sheets.",
+    `Sheet Row / Ref`                          = "Summary sheet row number or reference tag (e.g., Citation, Conversion).",
+    `Sheet Row`                                = "Summary sheet row number and within-row extracted record order (#).",
+    `Comparison (Intervention vs. Comparator)` = "Intervention and comparator paired for this extracted row.",
+    `Intervention`                             = "Cleaned Final_Intervention text from the locked dataset.",
+    `Comparator`                               = "Cleaned Final_Comparator text from the locked dataset.",
+    `Dropped / Flagged Comparator`             = "Comparator arm either dropped by the 1 per Intervention hierarchy or flagged as out of scope.",
+    `Perspective`                              = paste0("Economic evaluation perspective. Tie-break preference: ", persp_order_lbl_1L_chr, "."),
+    `Time Horizon`                             = "Evaluation follow-up or model horizon. Longer horizons rank first during deduplication.",
+    `Evaluation Type`                          = "Plain-English evaluation class (QALY/DALY CUA, clinical CEA, Net Monetary Benefit, ROI/BCR).",
+    `Outcome / Metric`                         = "Outcome measure paired with the reported economic statistic type.",
+    `Extracted Result`                         = "Result text parsed into this row from the extraction summary cell.",
+    `Reviewer Verdict`                         = "Cost-effectiveness verdict recorded by the human reviewer.",
+    `Auto Verdict`                             = paste0("Automated rule verdict using ", low_lbl, " / ", high_lbl, " thresholds and ", prob_lbl, " probability cut-off.", gt_high_txt),
+    `Review Status`                            = "Concise triage outcome comparing Reviewer Verdict against Auto Verdict.",
+    `Why Flagged / Rule Basis`                 = "Plain-English explanation of the automated rule triggered and any parse warnings.",
+    `What We Noticed`                          = "Specific discrepancy or parsing pattern detected for reviewer attention.",
+    `Suggested Action`                         = "Recommended next check against the source paper or extraction sheet.",
+    `Original Summary Cell`                    = "Raw summary text from the source extraction sheet (click 'Full text' to inspect in full).",
+    `Sheet Check`                              = "Cross-check status comparing Summary and Extended extraction sheets.",
+    `Check Status`                             = "Raw match/flag status reported by the sheet comparison check.",
+    `Summary Sheet`                            = "Extracted value or raw text from the Summary sheet.",
+    `Diff (%)`                                 = "Relative percentage difference between Summary and Extended sheet values.",
+    `Audit Note`                               = "Additional context captured during sheet cross-checking.",
+    `Index Flag`                               = "Quality flag assigned to the study's currency/CPI/PPP conversion record.",
+    `Original Currency`                        = "Currency reported in the published study prior to conversion.",
+    `Price Year`                               = "Costing / price year reported in the published study.",
+    `Target Basis`                             = paste0("Target currency and price year for harmonisation (default: ", target_lbl_1L_chr, ")."),
+    `Conversion Factor`                        = "Combined PPP/exchange and inflation multiplier applied to reach target basis.",
+    `Flag Detail`                              = "Specific conversion or indexing flag raised for this study.",
+    `Notes`                                    = "Additional notes from the currency/conversion audit table.",
+    `Dropped Metric`                           = "Overlapping INMB/NMB/CBA/ROI metric dropped when an ICER row exists in the same cell.",
+    `Dropped Result`                           = "Extracted result text for the dropped overlapping metric.",
+    `Dropped Verdict`                          = "Reviewer verdict on the dropped overlapping metric.",
+    `Kept Primary Metric in Same Cell`         = "Primary ICER metric retained in the same (Study, Comparison, Horizon, Perspective) cell.",
+    `Selection Action`                         = "Audit outcome explaining why a row was dropped, kept as head-to-head only, or excluded as out of scope.",
+    `Kept Comparison for This Intervention`    = "Winning comparison kept in '1 per Intervention' for the same Study x Intervention.",
+    `Tier-0 Selection Note`                    = "Outcome of the '1 per Intervention' comparator hierarchy and scope-exclusion filter.",
+    `Change Type`                              = "Whether a row was recovered from a prior lock or had its Reviewer Verdict updated.",
+    `Previous Verdict`                         = "Reviewer verdict in the prior locked baseline.",
+    `Updated Verdict`                          = "Reviewer verdict in the current locked dataset.",
+    `Plain Explanation`                        = "Short summary describing what changed between locks.",
+    `Primary (1/Interv)`                       = paste0("Yes if retained in '1 per Intervention' (1 best record per Study x Intervention; excludes ", exclude_lbl_1L_chr, ").", def_note("interv")),
+    `Primary (1/Comp)`                         = paste0("Yes if retained in '1 per Comparison' (1 best record per Study x Intervention x Comparator).", def_note("primary")),
+    `In Priority Set`                          = paste0("Yes if retained in 'Priority' (prefers ICER over overlapping INMB/CBA for the same outcome/cell).", def_note("priority"))
+  )
+
+  tips_ls[[ext_col_name]] <- paste0("Converted cost/value reported on the Extended sheet (", target_lbl_1L_chr, ").")
+
+  if (!is.null(prio_subset_lbl_1L_chr) && nzchar(trimws(prio_subset_lbl_1L_chr))) {
+    tips_ls[[prio_subset_lbl_1L_chr]] <- paste0("Yes if this row is also inside the supplied '", prio_subset_lbl_1L_chr, "' priority-perspective subset.")
+  }
+
+  if (!is.null(extra_tips_ls) && is.list(extra_tips_ls) && length(extra_tips_ls) > 0L) {
+    tips_ls <- utils::modifyList(tips_ls, extra_tips_ls)
+  }
+  tips_ls
+}
+
 #' Build Australian vs. International Divergence Table
 #'
 #' Compares Australian and international cost-effectiveness rates and dominant evidence patterns across PF categories.
@@ -3192,6 +4805,73 @@ make_input_lineage_diff_tb <- function(prev_path_1L_chr,
 }
 
 
+#' Make Tab 5B Audited Comparator Drops & Out-of-Scope Exclusions table
+#' @param base_tb Reviewer base tibble.
+#' @param prio_subset_lbl_1L_chr Optional display header for priority-perspective subset column.
+#' @param exclude_reason_1L_chr Audit label matching `add_record_tier_flags_tb()`.
+#' @return Audit tibble of comparator drops, kept H2H-only rows, and excluded arms.
+#' @export
+make_interv_dropped_tb <- function(base_tb,
+                                   prio_subset_lbl_1L_chr = NULL,
+                                   exclude_reason_1L_chr  = "Excluded: medication-only intervention (out of scope)") {
+  act_ord <- c(
+    exclude_reason_1L_chr,
+    "Kept (head-to-head comparator only)",
+    "Dropped: active head-to-head comparator",
+    "Dropped: secondary to TAU / Standard care",
+    "Dropped: secondary to Waitlist / No treatment",
+    "Dropped: more complex combination comparator",
+    "Dropped: psychotherapy comparator vs. pharmacotherapy",
+    "Dropped: secondary comparator (tier hierarchy)"
+  )
+
+  grp_tb <- base_tb |>
+    dplyr::mutate(.intv_key = paste(.data[["Study_ID"]], tolower(stringr::str_squish(.data[["Intervention"]])), sep = "||"))
+
+  kept_lookup <- grp_tb |>
+    dplyr::filter(.data[["In_Interv_1perInt_lgl"]]) |>
+    dplyr::group_by(.data[[".intv_key"]]) |>
+    dplyr::summarise(
+      Kept_Comp_Info = dplyr::first(paste0(
+        "vs. ", .data[["Comparator"]], " (", .data[["Perspective"]], ", ", .data[["Time_Horizon"]], "): ",
+        .data[["Outcome_Metric"]], " — ", .data[["Extracted_Result"]], " [", .data[["Reviewer_Verdict"]], "]"
+      )),
+      .groups = "drop"
+    )
+
+  audit_tb <- grp_tb |>
+    dplyr::filter(
+      !(.data[["Drop_Reason_Tier0"]] %in% c("Kept", "Dropped: alternate horizon/perspective/metric (same comparator)"))
+    ) |>
+    dplyr::left_join(kept_lookup, by = ".intv_key") |>
+    dplyr::mutate(
+      .aord = dplyr::coalesce(match(.data[["Drop_Reason_Tier0"]], act_ord), 99L),
+      Kept_Display = dplyr::case_when(
+        .data[["Is_Excluded_Interv_lgl"]]                              ~ "Excluded from 1/Interv, 1/Comp & Priority (out of scope)",
+        .data[["Drop_Reason_Tier0"]] == "Kept (head-to-head comparator only)" ~ "Kept itself (only head-to-head comparator available in this study)",
+        TRUE                                                           ~ dplyr::coalesce(.data[["Kept_Comp_Info"]], "—")
+      )
+    ) |>
+    dplyr::arrange(.data[[".aord"]], .data[["Author_Year"]], .data[["Intervention"]], .data[["Sheet_Row"]])
+
+  out_tb <- dplyr::transmute(
+    audit_tb,
+    `Selection Action`                      = .data[["Drop_Reason_Tier0"]],
+    `Author / Year`                         = .data[["Author_Year"]],
+    `Study ID`                              = .data[["Study_ID"]],
+    `Intervention`                          = .data[["Intervention"]],
+    `Dropped / Flagged Comparator`          = .data[["Comparator"]],
+    `Perspective`                           = .data[["Perspective"]],
+    `Time Horizon`                          = .data[["Time_Horizon"]],
+    `Outcome / Metric`                      = .data[["Outcome_Metric"]],
+    `Extracted Result`                      = .data[["Extracted_Result"]],
+    `Reviewer Verdict`                      = .data[["Reviewer_Verdict"]],
+    `Kept Comparison for This Intervention` = .data[["Kept_Display"]],
+    `Sheet Row`                             = .data[["Sheet_Row"]]
+  )
+  add_optional_prio_col_tb(out_tb, audit_tb, prio_subset_lbl_1L_chr)
+}
+
 #' Build Standardised Intervention Menu Table
 #'
 #' Maps raw intervention and nomination fields onto the standardised EAG intervention menu schema.
@@ -3400,6 +5080,30 @@ make_joined_catalogue_tb <- function(pipe_res_ls) {
 
   # Remove any exact duplicate column names if present
   joined_tb[, !duplicated(names(joined_tb)), drop = FALSE]
+}
+
+#' Make responsive KPI card strip HTML
+#' @param cards_ls List of card lists, each with `label`, `value`, optional `sub`, and optional `tone`
+#'   (`"neutral"`, `"good"`, `"warn"`, `"alert"`, `"info"`).
+#' @return `htmltools::tags$div` KPI grid.
+#' @export
+make_kpi_cards_html <- function(cards_ls) {
+  if (is.null(cards_ls) || length(cards_ls) == 0L) return(htmltools::tagList())
+  card_tags <- lapply(cards_ls, function(cd) {
+    tone_1L <- if (!is.null(cd[["tone"]]) && nzchar(cd[["tone"]])) cd[["tone"]] else "info"
+    sub_tag <- if (!is.null(cd[["sub"]]) && nzchar(cd[["sub"]])) {
+      htmltools::tags[["div"]](class = "vr-kpi-sub", as.character(cd[["sub"]]))
+    } else {
+      NULL
+    }
+    htmltools::tags[["div"]](
+      class = paste("vr-kpi-card", paste0("tone-", tone_1L)),
+      htmltools::tags[["div"]](class = "vr-kpi-label", as.character(cd[["label"]])),
+      htmltools::tags[["div"]](class = "vr-kpi-val",   as.character(cd[["value"]])),
+      sub_tag
+    )
+  })
+  htmltools::tags[["div"]](class = "vr-kpi-grid", card_tags)
 }
 
 #' Generate Landscape Word Reference Document
@@ -3636,6 +5340,792 @@ make_macro_index_tb <- function(
   }
 
   macro_tb
+}
+
+#' Build an exact manuscript-style Interventions x Delivery Settings table from the summary sheet
+#' @param cohort_ls Cohort list containing `pipe_ls[["updated_inputs_ls"]][["summary"]]`.
+#' @param non_clinical_lbl_1L Display label for `"Non-clinical"` (e.g. `"Community"` or `"Non-clinical"`).
+#' @param interv_rename_chr Optional named character vector mapping raw summary labels to manuscript labels.
+#' @param interv_order_chr Optional character vector fixing intervention display order.
+#' @param setting_order_chr Display order for delivery settings beneath `"All settings"`.
+#' @param blank_zero_1L_lgl Logical; render zero counts as `""` in `display_tb`.
+#' @param repeat_interv_1L_lgl Logical; repeat intervention name on setting sub-rows.
+#' @param include_grand_total_1L_lgl Logical; append an `"All interventions"` summary row.
+#' @return Named list with `numeric_tb`, `display_tb`, `item_tb`, `totals_tb`, and `allocation_audit_tb`.
+#' @export
+make_manuscript_mirror_ls <- function(cohort_ls,
+                                      non_clinical_lbl_1L        = "Community",
+                                      interv_rename_chr          = NULL,
+                                      interv_order_chr           = NULL,
+                                      setting_order_chr          = c("Clinical", "Community", "Non-clinical",
+                                                                     "Online", "Telehealth", "Mixed",
+                                                                     "Check multi-setting allocation"),
+                                      blank_zero_1L_lgl          = TRUE,
+                                      repeat_interv_1L_lgl       = FALSE,
+                                      include_grand_total_1L_lgl = FALSE) {
+  pl     <- cohort_ls[["pipe_ls"]]
+  sum_tb <- pl[["updated_inputs_ls"]][["summary"]]
+  vc_tb  <- pl[["visual_compare_tb"]]
+  if (!is.data.frame(sum_tb) || nrow(sum_tb) == 0L) stop("updated_inputs_ls[['summary']] is missing or empty.")
+
+  pick_col <- function(cands, df = sum_tb) {
+    hit <- intersect(cands, names(df))
+    if (length(hit) > 0L) hit[1L] else NULL
+  }
+  num_col <- function(col_nm, df = sum_tb) {
+    if (is.null(col_nm) || !(col_nm %in% names(df))) return(rep(0L, nrow(df)))
+    v <- suppressWarnings(as.numeric(df[[col_nm]]))
+    v[is.na(v)] <- 0
+    as.integer(round(v))
+  }
+
+  id_col  <- pick_col(c("Paper_id", "paper_id"))
+  iv_col  <- pick_col(c("Intervention type", "Intervention description code", "Intervention_Category"))
+  st_col  <- pick_col(c("Settings", "Delivery Setting Code (ALL)", "Setting_Category"))
+  n_col   <- pick_col(c("No. Intervention", "No. of interventions"))
+  ce_col  <- pick_col(c("CE Classification", "CE_Code_Raw", "CE_Effective_Raw"))
+
+  v_cols <- c(
+    "Cost-effective"          = pick_col("No. CE intervention"),
+    "Marginal cost-effective" = pick_col("No. Marginal CE Intervention"),
+    "Not cost-effective"      = pick_col("No. Not CE intervention"),
+    "Uncertain"               = pick_col("No. Uncertain CE intervention")
+  )
+  bucket_lvls <- names(v_cols)
+
+  # Optional INTL pre-tabulated setting count columns
+  sc_map <- c(
+    "Clinical"     = pick_col("No. interventions w. clinical settings"),
+    "Non-clinical" = pick_col("No. interventions w. non-clinical settings"),
+    "Online"       = pick_col("No. interventions w. online settings"),
+    "Telehealth"   = pick_col("No. interventions w. telehealth settings"),
+    "Mixed"        = pick_col("No. interventions w. mixed settings")
+  )
+  has_sc_cols <- any(!is.na(sc_map)) && !is.null(unlist(sc_map))
+  sc_mat <- if (has_sc_cols) {
+    sapply(names(sc_map), function(nm) num_col(sc_map[[nm]]))
+  } else {
+    NULL
+  }
+
+  # Optional fallback CE text lookup from visual_compare_tb keyed by .summary_row_id
+  vc_ce_by_row <- rep(NA_character_, nrow(sum_tb))
+  if (is.data.frame(vc_tb) && ".summary_row_id" %in% names(vc_tb)) {
+    vc_ce_col <- pick_col(c("CE Classification", "CE_Code_Raw", "CE_Effective_Raw"), df = vc_tb)
+    if (!is.null(vc_ce_col)) {
+      sr_i <- suppressWarnings(as.integer(vc_tb[[".summary_row_id"]]))
+      for (r in seq_len(nrow(sum_tb))) {
+        hits <- unique(trimws(dplyr::coalesce(as.character(vc_tb[[vc_ce_col]][which(sr_i == r)]), "")))
+        hits <- hits[nzchar(hits)]
+        if (length(hits) > 0L) vc_ce_by_row[r] <- hits[1L]
+      }
+    }
+  }
+
+  n_tot_v <- num_col(n_col)
+  pid_v   <- if (!is.null(id_col)) as.character(sum_tb[[id_col]]) else as.character(seq_len(nrow(sum_tb)))
+  iv_raw  <- if (!is.null(iv_col)) as.character(sum_tb[[iv_col]]) else rep("Not stated", nrow(sum_tb))
+  iv_v    <- transform_interv_lbl_chr(iv_raw, rename_chr = interv_rename_chr)
+  st_raw  <- if (!is.null(st_col)) as.character(sum_tb[[st_col]]) else rep("Not stated", nrow(sum_tb))
+  ce_raw  <- if (!is.null(ce_col)) as.character(sum_tb[[ce_col]]) else vc_ce_by_row
+
+  v_mat <- cbind(
+    "Cost-effective"          = num_col(v_cols[["Cost-effective"]]),
+    "Marginal cost-effective" = num_col(v_cols[["Marginal cost-effective"]]),
+    "Not cost-effective"      = num_col(v_cols[["Not cost-effective"]]),
+    "Uncertain"               = num_col(v_cols[["Uncertain"]])
+  )
+
+  item_list  <- list()
+  audit_list <- list()
+
+  for (r in seq_len(nrow(sum_tb))) {
+    n_r   <- n_tot_v[r]
+    vc_r  <- v_mat[r, ]
+    v_sum <- sum(vc_r)
+    if (n_r == 0L && v_sum == 0L) next
+
+    v_vec <- rep(bucket_lvls, times = vc_r)
+    if (length(v_vec) == 0L) next
+
+    # 1. Check numbered setting entries "(1) ... (2) ..."
+    st_parsed <- get_numbered_entries_chr(st_raw[r])
+    if (length(st_parsed) > 0L) {
+      st_vec_cand <- transform_setting_lbl_chr(unname(st_parsed), non_clinical_lbl_1L = non_clinical_lbl_1L)
+    } else {
+      st_vec_cand <- transform_setting_lbl_chr(st_raw[r], non_clinical_lbl_1L = non_clinical_lbl_1L)
+    }
+
+    # 2. Build exact setting vector if pre-tabulated INTL columns exist
+    sc_vec_cand <- character(0)
+    if (is.matrix(sc_mat)) {
+      sc_r <- sc_mat[r, ]
+      if (sum(sc_r) == v_sum) {
+        sc_names <- ifelse(names(sc_r) == "Non-clinical", non_clinical_lbl_1L, names(sc_r))
+        sc_vec_cand <- rep(sc_names, times = sc_r)
+      }
+    }
+
+    # 3. Allocate verdicts to settings
+    alloc_ok     <- TRUE
+    alloc_method <- ""
+    out_settings <- character(0)
+    out_verdicts <- character(0)
+
+    n_unique_ver_buckets <- sum(vc_r > 0L)
+
+    if (length(st_vec_cand) == 1L && n_unique_ver_buckets >= 1L &&
+        (length(sc_vec_cand) == 0L || length(unique(sc_vec_cand)) == 1L)) {
+      # Single-setting row (covers ~98% of rows)
+      out_settings <- rep(st_vec_cand[1L], length(v_vec))
+      out_verdicts <- v_vec
+      alloc_method <- "single_setting_exact"
+    } else if (length(st_vec_cand) == v_sum && n_unique_ver_buckets == 1L) {
+      # Multi-setting row with a single verdict bucket
+      out_settings <- st_vec_cand
+      out_verdicts <- v_vec
+      alloc_method <- "single_verdict_exact"
+    } else if (length(sc_vec_cand) == v_sum && length(unique(sc_vec_cand)) == 1L) {
+      out_settings <- sc_vec_cand
+      out_verdicts <- v_vec
+      alloc_method <- "setting_cols_single_setting"
+    } else if (length(sc_vec_cand) == v_sum && n_unique_ver_buckets == 1L) {
+      out_settings <- sc_vec_cand
+      out_verdicts <- v_vec
+      alloc_method <- "setting_cols_single_verdict"
+    } else if (length(st_vec_cand) == v_sum) {
+      # Multi-setting + multi-verdict: pair numbered CE entries against numbered settings
+      ce_try <- get_numbered_entries_chr(ce_raw[r])
+      if (length(ce_try) == 0L && !is.na(vc_ce_by_row[r])) ce_try <- get_numbered_entries_chr(vc_ce_by_row[r])
+      ver_cand <- if (length(ce_try) == v_sum) transform_ce_token_bucket_chr(unname(ce_try)) else character(0)
+      ver_ok   <- length(ver_cand) == v_sum && !any(is.na(ver_cand)) &&
+        identical(as.integer(table(factor(ver_cand, levels = bucket_lvls))), as.integer(vc_r))
+
+      if (ver_ok) {
+        out_settings <- st_vec_cand
+        out_verdicts <- ver_cand
+        alloc_method <- "exact_numbered_pair"
+      } else {
+        out_settings <- rep("Check multi-setting allocation", length(v_vec))
+        out_verdicts <- v_vec
+        alloc_method <- "UNRESOLVED_CHECK_SOURCE"
+        alloc_ok     <- FALSE
+      }
+    } else {
+      out_settings <- rep("Check multi-setting allocation", length(v_vec))
+      out_verdicts <- v_vec
+      alloc_method <- "UNRESOLVED_CHECK_SOURCE"
+      alloc_ok     <- FALSE
+    }
+
+    item_list[[length(item_list) + 1L]] <- dplyr::tibble(
+      summary_row_idx    = rep(r, length(out_verdicts)),
+      Study_ID           = rep(pid_v[r], length(out_verdicts)),
+      Intervention       = rep(iv_v[r], length(out_verdicts)),
+      Delivery_Setting   = out_settings,
+      Manuscript_Verdict = out_verdicts,
+      Allocation_Method  = rep(alloc_method, length(out_verdicts))
+    )
+
+    if (!alloc_ok || n_r != v_sum) {
+      audit_list[[length(audit_list) + 1L]] <- dplyr::tibble(
+        summary_row_idx   = r,
+        Study_ID          = pid_v[r],
+        Intervention      = iv_v[r],
+        No_Interv_Col     = n_r,
+        Sum_Verdict_Cols  = v_sum,
+        Setting_Raw       = gsub("\r\n|\r|\n", " | ", dplyr::coalesce(st_raw[r], "")),
+        CE_Raw            = gsub("\r\n|\r|\n", " | ", dplyr::coalesce(ce_raw[r], "")),
+        Allocation_Method = alloc_method
+      )
+    }
+  }
+
+  item_tb <- dplyr::bind_rows(item_list)
+  allocation_audit_tb <- if (length(audit_list) > 0L) dplyr::bind_rows(audit_list) else dplyr::tibble()
+
+  count_buckets <- function(df, grp_cols) {
+    tmp <- df |>
+      dplyr::mutate(.v_fct = factor(.data[["Manuscript_Verdict"]], levels = bucket_lvls)) |>
+      dplyr::count(dplyr::across(dplyr::all_of(c(grp_cols, ".v_fct"))), name = "n")
+    wide <- tidyr::pivot_wider(tmp, names_from = ".v_fct", values_from = "n", values_fill = 0L)
+    for (b in bucket_lvls) if (!(b %in% names(wide))) wide[[b]] <- 0L
+    wide |>
+      dplyr::mutate(
+        `Number of evaluations*` = .data[["Cost-effective"]] +
+          .data[["Marginal cost-effective"]] +
+          .data[["Not cost-effective"]] +
+          .data[["Uncertain"]]
+      ) |>
+      dplyr::filter(.data[["Number of evaluations*"]] > 0L)
+  }
+
+  all_by_interv <- count_buckets(item_tb, "Intervention")
+  if (!is.null(interv_order_chr) && length(interv_order_chr) > 0L) {
+    i_rank <- match(tolower(all_by_interv[["Intervention"]]), tolower(interv_order_chr))
+    i_ord  <- order(dplyr::coalesce(i_rank, 999L), -all_by_interv[["Number of evaluations*"]], all_by_interv[["Intervention"]])
+  } else {
+    i_ord <- order(-all_by_interv[["Number of evaluations*"]], all_by_interv[["Intervention"]])
+  }
+  ordered_intervs <- all_by_interv[["Intervention"]][i_ord]
+  by_interv_sett  <- count_buckets(item_tb, c("Intervention", "Delivery_Setting"))
+
+  blocks <- lapply(ordered_intervs, function(iv) {
+    hdr <- dplyr::filter(all_by_interv, .data[["Intervention"]] == iv) |>
+      dplyr::mutate(Delivery_Setting = "All settings", Is_Subtotal_lgl = TRUE)
+    sub <- dplyr::filter(by_interv_sett, .data[["Intervention"]] == iv) |>
+      dplyr::mutate(
+        .s_rank = dplyr::coalesce(match(.data[["Delivery_Setting"]], setting_order_chr), 999L),
+        Is_Subtotal_lgl = FALSE
+      ) |>
+      dplyr::arrange(.data[[".s_rank"]], .data[["Delivery_Setting"]]) |>
+      dplyr::select(-".s_rank")
+    dplyr::bind_rows(hdr, sub)
+  })
+
+  numeric_tb <- dplyr::bind_rows(blocks) |>
+    dplyr::select(
+      "Is_Subtotal_lgl",
+      "Intervention",
+      `Delivery settings` = "Delivery_Setting",
+      "Number of evaluations*",
+      dplyr::all_of(bucket_lvls)
+    )
+
+  if (isTRUE(include_grand_total_1L_lgl) && nrow(item_tb) > 0L) {
+    gt_v   <- table(factor(item_tb[["Manuscript_Verdict"]], levels = bucket_lvls))
+    gt_row <- dplyr::tibble(
+      Is_Subtotal_lgl           = TRUE,
+      Intervention              = "All interventions",
+      `Delivery settings`       = "All settings",
+      `Number of evaluations*`  = as.integer(sum(gt_v)),
+      `Cost-effective`          = as.integer(gt_v[["Cost-effective"]]),
+      `Marginal cost-effective` = as.integer(gt_v[["Marginal cost-effective"]]),
+      `Not cost-effective`      = as.integer(gt_v[["Not cost-effective"]]),
+      `Uncertain`               = as.integer(gt_v[["Uncertain"]])
+    )
+    numeric_tb <- dplyr::bind_rows(numeric_tb, gt_row)
+  }
+
+  fmt_cnt <- function(x) {
+    out <- as.character(x)
+    if (isTRUE(blank_zero_1L_lgl)) out[x == 0L] <- ""
+    out
+  }
+
+  display_tb <- numeric_tb |>
+    dplyr::mutate(
+      Interventions = if (isTRUE(repeat_interv_1L_lgl)) {
+        .data[["Intervention"]]
+      } else {
+        ifelse(.data[["Is_Subtotal_lgl"]], .data[["Intervention"]], "")
+      },
+      `Number of evaluations*`  = fmt_cnt(.data[["Number of evaluations*"]]),
+      `Cost-effective`          = fmt_cnt(.data[["Cost-effective"]]),
+      `Marginal cost-effective` = fmt_cnt(.data[["Marginal cost-effective"]]),
+      `Not cost-effective`      = fmt_cnt(.data[["Not cost-effective"]]),
+      `Uncertain`               = fmt_cnt(.data[["Uncertain"]])
+    ) |>
+    dplyr::select(
+      "Interventions",
+      "Delivery settings",
+      "Number of evaluations*",
+      dplyr::all_of(bucket_lvls)
+    )
+
+  totals_tb <- dplyr::tibble(
+    Metric = c("Total evaluations", bucket_lvls),
+    Summary_Sheet = c(sum(n_tot_v), as.integer(colSums(v_mat))),
+    Mirror_Table  = c(
+      nrow(item_tb),
+      as.integer(table(factor(item_tb[["Manuscript_Verdict"]], levels = bucket_lvls)))
+    )
+  ) |>
+    dplyr::mutate(Diff = .data[["Mirror_Table"]] - .data[["Summary_Sheet"]])
+
+  list(
+    numeric_tb          = numeric_tb,
+    display_tb          = display_tb,
+    item_tb             = item_tb,
+    totals_tb           = totals_tb,
+    allocation_audit_tb = allocation_audit_tb
+  )
+}
+
+#' Make a row-level reconciliation bundle comparing the summary mirror against a pipeline tier
+#' @description Joins per-study, per-summary-row evaluation counts and 4-bucket verdicts
+#'   between a manuscript mirror bundle and a selected tier of the validation report table,
+#'   reporting differences as pipeline count minus summary-mirror count.
+#' @param ms_mirror_ls Output list returned by [make_manuscript_mirror_ls()] containing
+#'   `item_tb`.
+#' @param report_ls Output list returned by [make_cohort_report_ls()] containing `full_tb`.
+#' @param tier_1L_chr Length-1 character pipeline tier to reconcile against the mirror;
+#'   one of `"comp"` (default, 1 per Comparison), `"interv"` (1 per Intervention),
+#'   `"priority"`, or `"all"`.
+#' @param verdict_col_1L_chr Length-1 character verdict column in `full_tb` to bucket;
+#'   either `"Reviewer Verdict"` (default) or `"Auto Verdict"`.
+#' @return Named list with `row_cmp_tb` (full comparison tibble keyed by `summary_row_idx`
+#'   and `Study_ID`), `diff_tb` (subset with any non-zero `Diff_*` column), `n_ms`,
+#'   `n_tier`, and `n_diff_row`.
+#' @export
+make_manuscript_reconciliation_ls <- function(ms_mirror_ls,
+                                              report_ls,
+                                              tier_1L_chr        = c("comp", "interv", "priority", "all"),
+                                              verdict_col_1L_chr = c("Reviewer Verdict", "Auto Verdict")) {
+  tier_1L_chr        <- match.arg(tier_1L_chr)
+  verdict_col_1L_chr <- match.arg(verdict_col_1L_chr)
+
+  ft <- report_ls[["full_tb"]]
+  wk <- switch(
+    tier_1L_chr,
+    comp     = dplyr::filter(ft, .data[["Primary (1/Comp)"]] == "Yes"),
+    interv   = dplyr::filter(ft, .data[["Primary (1/Interv)"]] == "Yes"),
+    priority = dplyr::filter(ft, .data[["In Priority Set"]] == "Yes"),
+    all      = ft
+  )
+
+  rep_rows <- wk |>
+    dplyr::mutate(
+      summary_row_idx = get_summary_row_idx_int(.data[["Sheet Row"]]),
+      Study_ID        = as.character(.data[["Study ID"]]),
+      v_raw           = trimws(dplyr::coalesce(as.character(.data[[verdict_col_1L_chr]]), "")),
+      verdict_bkt     = dplyr::case_when(
+        .data[["v_raw"]] == "CE"            ~ "Cost-effective",
+        .data[["v_raw"]] == "Marginally CE" ~ "Marginal cost-effective",
+        .data[["v_raw"]] == "Not CE"        ~ "Not cost-effective",
+        TRUE                                ~ "Uncertain"
+      )
+    ) |>
+    dplyr::group_by(.data[["summary_row_idx"]], .data[["Study_ID"]]) |>
+    dplyr::summarise(
+      Tier_n    = dplyr::n(),
+      Tier_CE   = sum(.data[["verdict_bkt"]] == "Cost-effective"),
+      Tier_Marg = sum(.data[["verdict_bkt"]] == "Marginal cost-effective"),
+      Tier_Not  = sum(.data[["verdict_bkt"]] == "Not cost-effective"),
+      Tier_Unc  = sum(.data[["verdict_bkt"]] == "Uncertain"),
+      .groups   = "drop"
+    )
+
+  ms_rows <- ms_mirror_ls[["item_tb"]] |>
+    dplyr::group_by(.data[["summary_row_idx"]], .data[["Study_ID"]]) |>
+    dplyr::summarise(
+      Intervention = dplyr::first(.data[["Intervention"]]),
+      MS_n         = dplyr::n(),
+      MS_CE        = sum(.data[["Manuscript_Verdict"]] == "Cost-effective"),
+      MS_Marg      = sum(.data[["Manuscript_Verdict"]] == "Marginal cost-effective"),
+      MS_Not       = sum(.data[["Manuscript_Verdict"]] == "Not cost-effective"),
+      MS_Unc       = sum(.data[["Manuscript_Verdict"]] == "Uncertain"),
+      .groups      = "drop"
+    )
+
+  row_cmp_tb <- dplyr::full_join(ms_rows, rep_rows, by = c("summary_row_idx", "Study_ID")) |>
+    dplyr::mutate(
+      dplyr::across(
+        c("MS_n", "MS_CE", "MS_Marg", "MS_Not", "MS_Unc",
+          "Tier_n", "Tier_CE", "Tier_Marg", "Tier_Not", "Tier_Unc"),
+        function(x) dplyr::coalesce(as.integer(x), 0L)
+      ),
+      Diff_n    = .data[["Tier_n"]]    - .data[["MS_n"]],
+      Diff_CE   = .data[["Tier_CE"]]   - .data[["MS_CE"]],
+      Diff_Marg = .data[["Tier_Marg"]] - .data[["MS_Marg"]],
+      Diff_Not  = .data[["Tier_Not"]]  - .data[["MS_Not"]],
+      Diff_Unc  = .data[["Tier_Unc"]]  - .data[["MS_Unc"]]
+    ) |>
+    dplyr::arrange(.data[["summary_row_idx"]])
+
+  diff_tb <- dplyr::filter(
+    row_cmp_tb,
+    .data[["Diff_n"]] != 0L | .data[["Diff_CE"]] != 0L | .data[["Diff_Marg"]] != 0L |
+      .data[["Diff_Not"]] != 0L | .data[["Diff_Unc"]] != 0L
+  )
+
+  list(
+    row_cmp_tb = row_cmp_tb,
+    diff_tb    = diff_tb,
+    n_ms       = sum(row_cmp_tb[["MS_n"]]),
+    n_tier     = sum(row_cmp_tb[["Tier_n"]]),
+    n_diff_row = nrow(diff_tb)
+  )
+}
+
+#' Compare a live make_manuscript_mirror_ls() table against a reviewer-built manuscript snapshot
+#' @param ms_mirror_ls Output list from `make_manuscript_mirror_ls()`.
+#' @param snapshot_tb Data frame of leaf rows with columns `Intervention`, `Delivery_Setting`,
+#'   `MS_n`, `MS_CE`, `MS_Marg`, `MS_Not`, `MS_Unc` (optional `Starred_lgl` auto-detected if `*` present).
+#' @return Named list with `cell_cmp_tb`, `diff_tb`, `totals_tb`, and `n_diff_cells`.
+#' @export
+make_manuscript_snapshot_ls <- function(ms_mirror_ls, snapshot_tb) {
+  num_tb <- ms_mirror_ls[["numeric_tb"]]
+  if (!is.data.frame(num_tb) || nrow(num_tb) == 0L) stop("ms_mirror_ls[['numeric_tb']] is missing or empty.")
+  if (!is.data.frame(snapshot_tb) || nrow(snapshot_tb) == 0L) stop("snapshot_tb is missing or empty.")
+
+  norm_key <- function(x) {
+    out <- gsub("\\s+", " ", trimws(dplyr::coalesce(as.character(x), "")))
+    tolower(sub("\\*+\\z", "", out, perl = TRUE))
+  }
+
+  mirror_leaf <- num_tb |>
+    dplyr::filter(!.data[["Is_Subtotal_lgl"]]) |>
+    dplyr::mutate(
+      row_ord = dplyr::row_number(),
+      iv_key  = norm_key(.data[["Intervention"]]),
+      st_key  = norm_key(.data[["Delivery settings"]])
+    ) |>
+    dplyr::transmute(
+      row_ord, iv_key, st_key,
+      Intervention     = as.character(.data[["Intervention"]]),
+      Delivery_Setting = as.character(.data[["Delivery settings"]]),
+      Sum_n    = as.integer(.data[["Number of evaluations*"]]),
+      Sum_CE   = as.integer(.data[["Cost-effective"]]),
+      Sum_Marg = as.integer(.data[["Marginal cost-effective"]]),
+      Sum_Not  = as.integer(.data[["Not cost-effective"]]),
+      Sum_Unc  = as.integer(.data[["Uncertain"]])
+    )
+
+  snap_leaf <- snapshot_tb |>
+    dplyr::mutate(
+      iv_key      = norm_key(.data[["Intervention"]]),
+      st_key      = norm_key(.data[["Delivery_Setting"]]),
+      Starred_lgl = grepl("\\*\\z", trimws(as.character(.data[["Delivery_Setting"]])), perl = TRUE)
+    ) |>
+    dplyr::transmute(
+      iv_key, st_key,
+      Snap_Intervention = as.character(.data[["Intervention"]]),
+      Snap_Setting      = sub("\\*+\\z", "", trimws(as.character(.data[["Delivery_Setting"]])), perl = TRUE),
+      Starred_lgl,
+      MS_n    = as.integer(dplyr::coalesce(.data[["MS_n"]], 0L)),
+      MS_CE   = as.integer(dplyr::coalesce(.data[["MS_CE"]], 0L)),
+      MS_Marg = as.integer(dplyr::coalesce(.data[["MS_Marg"]], 0L)),
+      MS_Not  = as.integer(dplyr::coalesce(.data[["MS_Not"]], 0L)),
+      MS_Unc  = as.integer(dplyr::coalesce(.data[["MS_Unc"]], 0L))
+    )
+
+  cell_cmp_tb <- dplyr::full_join(mirror_leaf, snap_leaf, by = c("iv_key", "st_key")) |>
+    dplyr::arrange(dplyr::coalesce(.data[["row_ord"]], 9999L), .data[["iv_key"]], .data[["st_key"]]) |>
+    dplyr::transmute(
+      Intervention     = dplyr::coalesce(.data[["Intervention"]], .data[["Snap_Intervention"]]),
+      Delivery_Setting = dplyr::coalesce(.data[["Delivery_Setting"]], .data[["Snap_Setting"]]),
+      Starred_lgl      = dplyr::coalesce(.data[["Starred_lgl"]], FALSE),
+      Sum_n    = dplyr::coalesce(.data[["Sum_n"]], 0L),
+      MS_n     = dplyr::coalesce(.data[["MS_n"]], 0L),
+      Diff_n   = .data[["MS_n"]] - .data[["Sum_n"]],
+      Sum_CE   = dplyr::coalesce(.data[["Sum_CE"]], 0L),
+      MS_CE    = dplyr::coalesce(.data[["MS_CE"]], 0L),
+      Diff_CE  = .data[["MS_CE"]] - .data[["Sum_CE"]],
+      Sum_Marg = dplyr::coalesce(.data[["Sum_Marg"]], 0L),
+      MS_Marg  = dplyr::coalesce(.data[["MS_Marg"]], 0L),
+      Diff_Marg = .data[["MS_Marg"]] - .data[["Sum_Marg"]],
+      Sum_Not  = dplyr::coalesce(.data[["Sum_Not"]], 0L),
+      MS_Not   = dplyr::coalesce(.data[["MS_Not"]], 0L),
+      Diff_Not = .data[["MS_Not"]] - .data[["Sum_Not"]],
+      Sum_Unc  = dplyr::coalesce(.data[["Sum_Unc"]], 0L),
+      MS_Unc   = dplyr::coalesce(.data[["MS_Unc"]], 0L),
+      Diff_Unc = .data[["MS_Unc"]] - .data[["Sum_Unc"]]
+    )
+
+  diff_tb <- dplyr::filter(
+    cell_cmp_tb,
+    .data[["Diff_n"]] != 0L | .data[["Diff_CE"]] != 0L | .data[["Diff_Marg"]] != 0L |
+      .data[["Diff_Not"]] != 0L | .data[["Diff_Unc"]] != 0L
+  )
+
+  totals_tb <- dplyr::tibble(
+    Metric = c("Total evaluations", "Cost-effective", "Marginal cost-effective",
+               "Not cost-effective", "Uncertain"),
+    Summary_Mirror = c(sum(cell_cmp_tb[["Sum_n"]]), sum(cell_cmp_tb[["Sum_CE"]]),
+                       sum(cell_cmp_tb[["Sum_Marg"]]), sum(cell_cmp_tb[["Sum_Not"]]),
+                       sum(cell_cmp_tb[["Sum_Unc"]])),
+    Manuscript_Snapshot = c(sum(cell_cmp_tb[["MS_n"]]), sum(cell_cmp_tb[["MS_CE"]]),
+                            sum(cell_cmp_tb[["MS_Marg"]]), sum(cell_cmp_tb[["MS_Not"]]),
+                            sum(cell_cmp_tb[["MS_Unc"]]))
+  ) |>
+    dplyr::mutate(Diff_MS_minus_Sum = .data[["Manuscript_Snapshot"]] - .data[["Summary_Mirror"]])
+
+  list(
+    cell_cmp_tb  = cell_cmp_tb,
+    diff_tb      = diff_tb,
+    totals_tb    = totals_tb,
+    n_diff_cells = nrow(diff_tb)
+  )
+}
+
+#' Make a classified watchlist from summary-sheet note, scope, and validity columns
+#' @param summary_tb A tibble or data frame containing the reviewer `summary` sheet.
+#' @param note_cols_chr Optional character vector of explicit column names to scan (auto-detected if `NULL`).
+#' @return A named list with `notes_tb` (a tibble), `notes_summary_tb` (a tibble), and
+#'   `validity_summary_1L_chr` (a length-1 character vector).
+#' @export
+make_manuscript_summary_notes_ls <- function(summary_tb, note_cols_chr = NULL) {
+  empty_notes_tb <- dplyr::tibble(
+    summary_row_idx = integer(0L),
+    Study_ID        = character(0L),
+    Intervention    = character(0L),
+    Setting         = character(0L),
+    Source_Col      = character(0L),
+    Status          = character(0L),
+    Text            = character(0L)
+  )
+  if (is.null(summary_tb) || !is.data.frame(summary_tb) || nrow(summary_tb) == 0L) {
+    return(list(
+      notes_tb                = empty_notes_tb,
+      notes_summary_tb        = dplyr::tibble(Status = character(0L), Count = integer(0L)),
+      validity_summary_1L_chr = NA_character_
+    ))
+  }
+
+  col_names_chr        <- names(summary_tb)
+  id_col_1L_chr        <- intersect(c("Paper_id", "paper_id", "Study_ID", "Study ID"), col_names_chr)[1L]
+  intervention_col_1L_chr <- intersect(c("Intervention description code", "Intervention type", "Intervention"), col_names_chr)[1L]
+  setting_col_1L_chr   <- intersect(c("Delivery Setting Code (ALL)", "Delivery setting", "Delivery Setting"), col_names_chr)[1L]
+
+  study_ids_chr <- if (!is.na(id_col_1L_chr)) {
+    as.character(summary_tb[[id_col_1L_chr]])
+  } else {
+    as.character(seq_len(nrow(summary_tb)))
+  }
+  interventions_chr <- if (!is.na(intervention_col_1L_chr)) {
+    trimws(dplyr::coalesce(as.character(summary_tb[[intervention_col_1L_chr]]), ""))
+  } else {
+    rep("", nrow(summary_tb))
+  }
+  settings_chr <- if (!is.na(setting_col_1L_chr)) {
+    trimws(gsub("\r\n|\r|\n", " | ", dplyr::coalesce(as.character(summary_tb[[setting_col_1L_chr]]), "")))
+  } else {
+    rep("", nrow(summary_tb))
+  }
+
+  make_note_status_chr <- function(text_chr) {
+    dplyr::case_when(
+      grepl("final decision:\\s*exclud|\\bexcluded\\b|wrong study design|not in scope", text_chr, ignore.case = TRUE) ~ "Exclusion / Scope",
+      grepl("->\\s*checked|-->\\s*checked|already checked|confirmed\\b", text_chr, ignore.case = TRUE)                 ~ "Closed / Checked",
+      grepl("double check|update time horizon|are we including|\\bunsure\\b|\\?\\s*$", text_chr, ignore.case = TRUE)  ~ "Open Action / Double-Check",
+      grepl("changed from|reclassified", text_chr, ignore.case = TRUE)                                                 ~ "Verdict Revision",
+      .default = "Other Note"
+    )
+  }
+
+  validity_summary_1L_chr <- NA_character_
+  rows_ls                 <- list()
+  validity_col_1L_chr     <- col_names_chr[tolower(trimws(col_names_chr)) == "validity check"][1L]
+
+  if (!is.na(validity_col_1L_chr)) {
+    validity_chr  <- toupper(trimws(dplyr::coalesce(as.character(summary_tb[[validity_col_1L_chr]]), "")))
+    n_true_1L_int <- as.integer(sum(validity_chr == "TRUE"))
+    validity_summary_1L_chr <- sprintf("%d / %d TRUE", n_true_1L_int, length(validity_chr))
+    bad_idx_int   <- which(validity_chr != "TRUE")
+    if (length(bad_idx_int) > 0L) {
+      rows_ls[[length(rows_ls) + 1L]] <- dplyr::tibble(
+        summary_row_idx = as.integer(bad_idx_int),
+        Study_ID        = study_ids_chr[bad_idx_int],
+        Intervention    = interventions_chr[bad_idx_int],
+        Setting         = settings_chr[bad_idx_int],
+        Source_Col      = rep(validity_col_1L_chr, length(bad_idx_int)),
+        Status          = rep("Open Action / Double-Check", length(bad_idx_int)),
+        Text            = paste0("Validity check = ", ifelse(nzchar(validity_chr[bad_idx_int]), validity_chr[bad_idx_int], "(blank)"))
+      )
+    }
+  }
+
+  scan_cols_chr <- if (!is.null(note_cols_chr)) {
+    intersect(note_cols_chr, col_names_chr)
+  } else {
+    candidate_cols_chr <- grep("note|comment|remark|decision|excl|planning framework", col_names_chr, ignore.case = TRUE, value = TRUE)
+    candidate_cols_chr <- candidate_cols_chr[!grepl("^check sum", candidate_cols_chr, ignore.case = TRUE)]
+    setdiff(candidate_cols_chr, if (!is.na(validity_col_1L_chr)) validity_col_1L_chr else character(0L))
+  }
+
+  for (col_nm_1L_chr in scan_cols_chr) {
+    raw_chr           <- trimws(gsub("\r\n|\r|\n", " | ", dplyr::coalesce(as.character(summary_tb[[col_nm_1L_chr]]), "")))
+    non_blank_idx_int <- which(nzchar(raw_chr))
+    if (length(non_blank_idx_int) == 0L) next
+    if (all(grepl("^[0-9.+-]+$", raw_chr[non_blank_idx_int]))) next
+
+    if (grepl("planning framework", col_nm_1L_chr, ignore.case = TRUE)) {
+      keep_idx_int <- non_blank_idx_int[grepl(
+        "not in scope|wrong study design|\\bexcluded?\\b|\\bunsure\\b|medication.*scope",
+        raw_chr[non_blank_idx_int],
+        ignore.case = TRUE
+      )]
+    } else {
+      keep_idx_int <- non_blank_idx_int
+    }
+    if (length(keep_idx_int) == 0L) next
+
+    rows_ls[[length(rows_ls) + 1L]] <- dplyr::tibble(
+      summary_row_idx = as.integer(keep_idx_int),
+      Study_ID        = study_ids_chr[keep_idx_int],
+      Intervention    = interventions_chr[keep_idx_int],
+      Setting         = settings_chr[keep_idx_int],
+      Source_Col      = rep(col_nm_1L_chr, length(keep_idx_int)),
+      Status          = make_note_status_chr(raw_chr[keep_idx_int]),
+      Text            = raw_chr[keep_idx_int]
+    )
+  }
+
+  status_order_chr <- c(
+    "Exclusion / Scope",
+    "Open Action / Double-Check",
+    "Verdict Revision",
+    "Closed / Checked",
+    "Other Note"
+  )
+
+  notes_tb <- if (length(rows_ls) == 0L) {
+    empty_notes_tb
+  } else {
+    dplyr::bind_rows(rows_ls) |>
+      dplyr::mutate(ord_int = match(.data[["Status"]], status_order_chr, nomatch = 99L)) |>
+      dplyr::arrange(.data[["ord_int"]], .data[["summary_row_idx"]], .data[["Source_Col"]]) |>
+      dplyr::select("summary_row_idx", "Study_ID", "Intervention", "Setting", "Source_Col", "Status", "Text")
+  }
+
+  notes_summary_tb <- if (nrow(notes_tb) == 0L) {
+    dplyr::tibble(Status = character(0L), Count = integer(0L))
+  } else {
+    notes_tb |>
+      dplyr::count(.data[["Status"]], name = "Count") |>
+      dplyr::mutate(ord_int = match(.data[["Status"]], status_order_chr, nomatch = 99L)) |>
+      dplyr::arrange(.data[["ord_int"]]) |>
+      dplyr::select("Status", "Count")
+  }
+
+  list(
+    notes_tb                = notes_tb,
+    notes_summary_tb        = notes_summary_tb,
+    validity_summary_1L_chr = validity_summary_1L_chr
+  )
+}
+
+#' Make a publication-style HTML manuscript table from `make_manuscript_mirror_ls()` output
+#' @param mirror_ls Output list returned by `make_manuscript_mirror_ls()`.
+#' @param footnotes_chr Optional character vector of footnotes displayed beneath the table.
+#' @return An `htmltools` tag list containing scoped styles, the formatted table, and optional footnotes.
+#' @export
+make_manuscript_table_html <- function(mirror_ls, footnotes_chr = NULL) {
+  numeric_tb <- mirror_ls[["numeric_tb"]]
+  if (is.null(numeric_tb) || !is.data.frame(numeric_tb) || nrow(numeric_tb) == 0L) {
+    return(htmltools::tags[["div"]](class = "vr-callout", "No manuscript mirror table available."))
+  }
+
+  col_names_chr <- names(numeric_tb)
+  n_col_1L_chr  <- intersect(c("Number of evaluations*", "Number of evaluations"), col_names_chr)[1L]
+  metric_cols_chr <- c(
+    n_col_1L_chr,
+    "Cost-effective",
+    "Marginal cost-effective",
+    "Not cost-effective",
+    "Uncertain"
+  )
+  metric_cols_chr <- metric_cols_chr[!is.na(metric_cols_chr) & metric_cols_chr %in% col_names_chr]
+
+  format_cell_chr <- function(val_1L) {
+    if (is.na(val_1L)) return("")
+    num_1L <- suppressWarnings(as.numeric(val_1L))
+    if (is.na(num_1L) || num_1L == 0) return("")
+    format(as.integer(round(num_1L)), big.mark = ",", trim = TRUE)
+  }
+
+  interventions_chr <- dplyr::coalesce(as.character(numeric_tb[["Intervention"]]), "")
+  settings_chr      <- dplyr::coalesce(as.character(numeric_tb[["Delivery settings"]]), "")
+  subtotal_lgl      <- if ("Is_Subtotal_lgl" %in% col_names_chr) {
+    dplyr::coalesce(as.logical(numeric_tb[["Is_Subtotal_lgl"]]), FALSE)
+  } else {
+    tolower(trimws(settings_chr)) == "all settings"
+  }
+  grand_total_lgl <- grepl("^(grand total|total|all interventions)", tolower(trimws(interventions_chr))) |
+    grepl("^(grand total|all interventions)$", tolower(trimws(settings_chr)))
+
+  n_rows_1L_int  <- nrow(numeric_tb)
+  rle_ls         <- rle(interventions_chr)
+  span_start_int <- cumsum(c(1L, utils::head(rle_ls[["lengths"]], -1L)))
+  span_map_int   <- integer(n_rows_1L_int)
+  span_map_int[span_start_int] <- as.integer(rle_ls[["lengths"]])
+
+  css_1L_chr <- paste(
+    ".vr-ms-wrap { overflow-x: auto; margin: 10px 0 14px 0; }",
+    ".vr-ms-table { width: 100%; border-collapse: collapse; font-size: 13px; background: #ffffff; }",
+    ".vr-ms-table thead th { background: #1e293b; color: #ffffff; font-weight: 600; padding: 8px 10px; text-align: left; border-bottom: 2px solid #0f172a; vertical-align: bottom; }",
+    ".vr-ms-table thead th.vr-ms-num { text-align: right; }",
+    ".vr-ms-table tbody td { padding: 6px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; color: #1e293b; }",
+    ".vr-ms-table tbody td.vr-ms-num { text-align: right; font-variant-numeric: tabular-nums; }",
+    ".vr-ms-table tbody td.vr-ms-iv { font-weight: 600; background: #f8fafc; border-right: 1px solid #e2e8f0; min-width: 170px; }",
+    ".vr-ms-table tbody tr.vr-ms-group-start td { border-top: 2px solid #cbd5e1; }",
+    ".vr-ms-table tbody tr.vr-ms-sub td { font-weight: 700; background: #f1f5f9; }",
+    ".vr-ms-table tbody tr.vr-ms-total td { font-weight: 700; background: #e2e8f0; border-top: 2px solid #334155; border-bottom: 2px solid #334155; }",
+    ".vr-ms-footnotes { margin: 6px 0 12px 0; font-size: 12px; color: #475569; line-height: 1.45; }",
+    ".vr-ms-footnotes p { margin: 2px 0; }",
+    collapse = "\n"
+  )
+
+  header_cells_ls <- c(
+    list(
+      htmltools::tags[["th"]]("Interventions"),
+      htmltools::tags[["th"]]("Delivery settings")
+    ),
+    lapply(metric_cols_chr, function(col_1L_chr) {
+      htmltools::tags[["th"]](class = "vr-ms-num", col_1L_chr)
+    })
+  )
+
+  body_rows_ls <- lapply(seq_len(n_rows_1L_int), function(idx_1L_int) {
+    is_total_1L_lgl <- isTRUE(grand_total_lgl[idx_1L_int])
+    is_sub_1L_lgl   <- isTRUE(subtotal_lgl[idx_1L_int]) && !is_total_1L_lgl
+    is_start_1L_lgl <- span_map_int[idx_1L_int] > 0L && idx_1L_int > 1L && !is_total_1L_lgl
+
+    row_cls_chr <- c(
+      if (is_start_1L_lgl) "vr-ms-group-start",
+      if (is_sub_1L_lgl)   "vr-ms-sub",
+      if (is_total_1L_lgl) "vr-ms-total"
+    )
+    row_cls_1L_chr <- if (length(row_cls_chr) > 0L) paste(row_cls_chr, collapse = " ") else NULL
+
+    cells_ls <- list()
+    if (span_map_int[idx_1L_int] > 0L) {
+      cells_ls[[1L]] <- htmltools::tags[["td"]](
+        class   = if (is_total_1L_lgl) "vr-ms-iv vr-ms-total" else "vr-ms-iv",
+        rowspan = as.character(span_map_int[idx_1L_int]),
+        interventions_chr[idx_1L_int]
+      )
+    }
+    cells_ls[[length(cells_ls) + 1L]] <- htmltools::tags[["td"]](settings_chr[idx_1L_int])
+
+    for (col_1L_chr in metric_cols_chr) {
+      cells_ls[[length(cells_ls) + 1L]] <- htmltools::tags[["td"]](
+        class = "vr-ms-num",
+        format_cell_chr(numeric_tb[[col_1L_chr]][idx_1L_int])
+      )
+    }
+
+    htmltools::tags[["tr"]](class = row_cls_1L_chr, cells_ls)
+  })
+
+  footnotes_tag <- if (!is.null(footnotes_chr) && length(footnotes_chr) > 0L) {
+    clean_notes_chr <- trimws(as.character(footnotes_chr))
+    clean_notes_chr <- clean_notes_chr[nzchar(clean_notes_chr)]
+    if (length(clean_notes_chr) > 0L) {
+      htmltools::tags[["div"]](
+        class = "vr-ms-footnotes",
+        lapply(clean_notes_chr, function(note_1L_chr) htmltools::tags[["p"]](note_1L_chr))
+      )
+    } else {
+      NULL
+    }
+  } else {
+    NULL
+  }
+
+  htmltools::tagList(
+    htmltools::tags[["style"]](htmltools::HTML(css_1L_chr)),
+    htmltools::tags[["div"]](
+      class = "vr-ms-wrap",
+      htmltools::tags[["table"]](
+        class = "vr-ms-table",
+        htmltools::tags[["thead"]](htmltools::tags[["tr"]](header_cells_ls)),
+        htmltools::tags[["tbody"]](body_rows_ls)
+      )
+    ),
+    footnotes_tag
+  )
 }
 
 #' Match Master Evaluations to Extended Cost or Outcome Bounds
@@ -4240,6 +6730,56 @@ make_non_aus_intl_tb <- function(data_tb) {
     )
 }
 
+#' Make Tab 5A Overlapping Metrics Review table (INMB/CBA rows dropped where ICER exists)
+#' @param base_tb Reviewer base tibble.
+#' @param prio_subset_lbl_1L_chr Optional display header for priority-perspective subset column.
+#' @return Audit tibble of overlapping metric rows.
+#' @export
+make_overlap_review_tb <- function(base_tb, prio_subset_lbl_1L_chr = NULL) {
+  grp_tb <- base_tb |>
+    dplyr::mutate(
+      .grp_key = paste(
+        .data[["Study_ID"]],
+        tolower(stringr::str_squish(.data[["Intervention"]])),
+        tolower(stringr::str_squish(.data[["Comparator"]])),
+        transform_horizon_safe_chr(.data[["Time_Horizon"]]),
+        tolower(stringr::str_squish(.data[["Perspective"]])),
+        sep = "||"
+      )
+    )
+
+  kept_lookup <- grp_tb |>
+    dplyr::filter(.data[["In_Priority_Set_lgl"]]) |>
+    dplyr::group_by(.data[[".grp_key"]]) |>
+    dplyr::summarise(
+      Kept_Metric = paste(
+        utils::head(unique(paste0(.data[["Outcome_Metric"]], ": ", .data[["Extracted_Result"]], " [", .data[["Reviewer_Verdict"]], "]")), 2L),
+        collapse = " | "
+      ),
+      .groups = "drop"
+    )
+
+  drop_tb <- grp_tb |>
+    dplyr::filter(!.data[["Is_Excluded_Interv_lgl"]], !.data[["In_Priority_Set_lgl"]]) |>
+    dplyr::left_join(kept_lookup, by = ".grp_key") |>
+    dplyr::arrange(.data[["Author_Year"]], .data[["Sheet_Row"]])
+
+  out_tb <- dplyr::transmute(
+    drop_tb,
+    `Author / Year`                            = .data[["Author_Year"]],
+    `Study ID`                                 = .data[["Study_ID"]],
+    `Comparison (Intervention vs. Comparator)` = .data[["Comparison"]],
+    `Perspective`                              = .data[["Perspective"]],
+    `Time Horizon`                             = .data[["Time_Horizon"]],
+    `Dropped Metric`                           = .data[["Outcome_Metric"]],
+    `Dropped Result`                           = .data[["Extracted_Result"]],
+    `Dropped Verdict`                          = .data[["Reviewer_Verdict"]],
+    `Kept Primary Metric in Same Cell`         = dplyr::coalesce(.data[["Kept_Metric"]], "—"),
+    `Sheet Row`                                = .data[["Sheet_Row"]]
+  )
+  add_optional_prio_col_tb(out_tb, drop_tb, prio_subset_lbl_1L_chr)
+}
+
 #' Audit qa_overrides_37_tb against visual_compare_tb for silent misses (Report 1)
 #'
 #' @param overrides_tb ingested_ls$qa_overrides_37_tb.
@@ -4661,6 +7201,76 @@ make_pf_summary_level_tb <- function(data_tb, grp_cols_chr) {
 
   out_tb %>%
     dplyr::arrange(dplyr::desc(.data$Papers), dplyr::across(dplyr::all_of(grp_cols_chr)))
+}
+
+#' Make quick-filter pill bar targeting any column by header name
+#' @param table_id_1L_chr `elementId` of the target `DT::datatable()`.
+#' @param col_name_1L_chr Exact header name of the column to filter.
+#' @param pills_ls List of pill definitions, each with `label`, `pattern`, and optional `regex` (`TRUE`/`FALSE`).
+#'   When `regex` is omitted, patterns starting with `^` or containing `|` are treated as regex; all others as literal text.
+#' @param bar_label_1L_chr Short label displayed left of the buttons.
+#' @param df_opt Optional tibble/data frame used to compute pill hit counts when supplied.
+#' @param show_all_pill_1L_lgl Logical; prepend an `"All"` reset pill.
+#' @return `htmltools::tags$div` quick-filter bar.
+#' @export
+make_pill_filter_bar_html <- function(table_id_1L_chr,
+                                      col_name_1L_chr,
+                                      pills_ls,
+                                      bar_label_1L_chr     = "Quick filter:",
+                                      df_opt               = NULL,
+                                      show_all_pill_1L_lgl = TRUE) {
+  col_vals <- if (!is.null(df_opt) && is.data.frame(df_opt) && col_name_1L_chr %in% names(df_opt)) {
+    dplyr::coalesce(as.character(df_opt[[col_name_1L_chr]]), "")
+  } else {
+    NULL
+  }
+
+  make_btn <- function(lbl, pat, is_rgx, active_lgl, cnt_opt = NULL) {
+    oc <- sprintf(
+      "window.valApplyPillFilter(this, %s, %s, %s, %s)",
+      as.character(jsonlite::toJSON(table_id_1L_chr, auto_unbox = TRUE)),
+      as.character(jsonlite::toJSON(col_name_1L_chr, auto_unbox = TRUE)),
+      as.character(jsonlite::toJSON(pat,             auto_unbox = TRUE)),
+      if (isTRUE(is_rgx)) "true" else "false"
+    )
+    htmltools::tags[["button"]](
+      type    = "button",
+      class   = if (isTRUE(active_lgl)) "vr-pill active" else "vr-pill",
+      onclick = oc,
+      lbl,
+      if (!is.null(cnt_opt)) htmltools::tags[["span"]](class = "vr-pill-count", as.character(cnt_opt)) else NULL
+    )
+  }
+
+  btns <- list()
+  if (isTRUE(show_all_pill_1L_lgl)) {
+    btns[[1L]] <- make_btn("All", "", FALSE, TRUE, if (!is.null(col_vals)) length(col_vals) else NULL)
+  }
+
+  for (p in pills_ls) {
+    pat <- as.character(p[["pattern"]])
+    is_rgx <- if (!is.null(p[["regex"]])) {
+      isTRUE(p[["regex"]])
+    } else {
+      grepl("^\\^|\\|", pat)
+    }
+    cnt_v <- if (!is.null(col_vals)) {
+      if (isTRUE(is_rgx)) {
+        as.integer(sum(grepl(pat, col_vals)))
+      } else {
+        as.integer(sum(grepl(pat, col_vals, fixed = TRUE)))
+      }
+    } else {
+      NULL
+    }
+    btns[[length(btns) + 1L]] <- make_btn(as.character(p[["label"]]), pat, is_rgx, FALSE, cnt_v)
+  }
+
+  htmltools::tags[["div"]](
+    class = "vr-filter-bar",
+    htmltools::tags[["span"]](class = "vr-filter-label", bar_label_1L_chr),
+    btns
+  )
 }
 
 #' Build Report 3 Policy Sensitivity Envelope from cached cohorts
@@ -5973,6 +8583,712 @@ make_result_classification <- function(label_chr) {
 
 }
 
+#' Make self-contained CSS, modal markup, and JS helpers for standalone HTML reports
+#' @return An `htmltools::tagList` to emit once near the top of the R Markdown report.
+#' @export
+make_reviewer_assets_html <- function() {
+  css_txt <- "
+:root {
+  --vr-bg: #f6f8fb;
+  --vr-card: #ffffff;
+  --vr-border: #dce3ec;
+  --vr-text: #1c2836;
+  --vr-muted: #5a6a7e;
+  --vr-accent: #1d4e89;
+  --vr-accent-soft: #e8f1fb;
+  --vr-good-bg: #e7f6ec;
+  --vr-good-fg: #146c3a;
+  --vr-warn-bg: #fff4e0;
+  --vr-warn-fg: #9a5b00;
+  --vr-alert-bg: #fdebec;
+  --vr-alert-fg: #9e1c26;
+  --vr-info-bg: #eaf2fb;
+  --vr-info-fg: #1d4e89;
+  --vr-neutral-bg: #eef2f6;
+  --vr-neutral-fg: #425265;
+}
+body {
+  background: var(--vr-bg);
+  color: var(--vr-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.48;
+}
+.main-container {
+  max-width: 98% !important;
+  padding-left: 18px;
+  padding-right: 18px;
+}
+.vr-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 12px;
+  margin: 12px 0 16px 0;
+}
+.vr-kpi-card {
+  background: var(--vr-card);
+  border: 1px solid var(--vr-border);
+  border-top: 3px solid var(--vr-accent);
+  border-radius: 8px;
+  padding: 12px 14px;
+  box-shadow: 0 1px 2px rgba(28,40,54,0.04);
+}
+.vr-kpi-card.tone-good  { border-top-color: #1f8a4d; }
+.vr-kpi-card.tone-warn  { border-top-color: #d48200; }
+.vr-kpi-card.tone-alert { border-top-color: #c22735; }
+.vr-kpi-card.tone-info  { border-top-color: #2563a6; }
+.vr-kpi-card.tone-neutral { border-top-color: #7d8ca0; }
+.vr-kpi-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--vr-muted);
+  margin-bottom: 4px;
+}
+.vr-kpi-val {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--vr-text);
+  line-height: 1.15;
+}
+.vr-kpi-sub {
+  font-size: 11.5px;
+  color: var(--vr-muted);
+  margin-top: 4px;
+}
+.vr-callout {
+  background: var(--vr-accent-soft);
+  border-left: 4px solid var(--vr-accent);
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin: 10px 0 14px 0;
+  font-size: 13px;
+}
+.vr-callout.tone-warn {
+  background: #fff8eb;
+  border-left-color: #d48200;
+}
+.vr-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  background: var(--vr-card);
+  border: 1px solid var(--vr-border);
+  border-radius: 7px;
+  padding: 8px 10px;
+  margin: 8px 0 10px 0;
+}
+.vr-filter-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--vr-muted);
+  margin-right: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.vr-pill {
+  appearance: none;
+  border: 1px solid #c9d4e2;
+  background: #f8fafd;
+  color: #263648;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.vr-pill:hover {
+  background: #e9f1fb;
+  border-color: #84add8;
+}
+.vr-pill.active {
+  background: var(--vr-accent);
+  border-color: var(--vr-accent);
+  color: #ffffff;
+}
+.vr-pill-count {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: rgba(28,40,54,0.09);
+}
+.vr-pill.active .vr-pill-count {
+  background: rgba(255,255,255,0.24);
+  color: #ffffff;
+}
+.vr-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.vr-badge.tone-good    { background: var(--vr-good-bg);    color: var(--vr-good-fg); }
+.vr-badge.tone-warn    { background: var(--vr-warn-bg);    color: var(--vr-warn-fg); }
+.vr-badge.tone-alert   { background: var(--vr-alert-bg);   color: var(--vr-alert-fg); }
+.vr-badge.tone-info    { background: var(--vr-info-bg);    color: var(--vr-info-fg); }
+.vr-badge.tone-neutral { background: var(--vr-neutral-bg); color: var(--vr-neutral-fg); }
+.vr-more-btn {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--vr-accent);
+  background: #edf4fc;
+  border: 1px solid #c2d7ef;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.vr-more-btn:hover { background: #dbe9fa; }
+table.dataTable thead th.vr-has-tip {
+  text-decoration: underline dotted #6e87a3;
+  text-underline-offset: 3px;
+  cursor: help;
+}
+table.dataTable thead th {
+  font-size: 12px;
+  background: #eef3f9;
+  color: #1f3042;
+  white-space: nowrap;
+}
+table.dataTable tbody td {
+  font-size: 12.2px;
+  vertical-align: top;
+}
+.vr-cm-wrap {
+  background: var(--vr-card);
+  border: 1px solid var(--vr-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin: 8px 0 14px 0;
+  overflow-x: auto;
+}
+.vr-cm-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  margin: 0 0 8px 0;
+  color: var(--vr-text);
+}
+.vr-cm-meta {
+  font-size: 12px;
+  color: var(--vr-muted);
+  margin: 0 0 10px 0;
+}
+.vr-cm-table {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 520px;
+  font-size: 12.2px;
+}
+.vr-cm-table th, .vr-cm-table td {
+  border: 1px solid #d5dde7;
+  padding: 6px 9px;
+  text-align: center;
+}
+.vr-cm-table th {
+  background: #eef3f9;
+  font-weight: 600;
+  color: #1f3042;
+}
+.vr-cm-table th.vr-cm-rowhead {
+  text-align: left;
+  white-space: nowrap;
+}
+.vr-cm-table td.vr-cm-total {
+  background: #f4f7fb;
+  font-weight: 700;
+}
+.vr-cm-pct {
+  display: block;
+  font-size: 10.5px;
+  color: #4b5c70;
+  font-weight: 400;
+}
+.vr-cm-hidden { display: none !important; }
+#vr-float-tip {
+  position: fixed;
+  z-index: 9999;
+  max-width: 340px;
+  background: #1b2838;
+  color: #f8fafc;
+  font-size: 11.8px;
+  line-height: 1.4;
+  padding: 7px 10px;
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(15,23,42,0.28);
+  pointer-events: none;
+  display: none;
+}
+#vr-cell-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: rgba(15,23,42,0.5);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+#vr-cell-modal.open { display: flex; }
+.vr-modal-box {
+  background: #ffffff;
+  border-radius: 10px;
+  max-width: 780px;
+  width: 100%;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 18px 44px rgba(15,23,42,0.32);
+  overflow: hidden;
+}
+.vr-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 11px 16px;
+  background: #eef3f9;
+  border-bottom: 1px solid var(--vr-border);
+  font-weight: 700;
+  font-size: 13.5px;
+}
+.vr-modal-close {
+  border: 1px solid #c2cddb;
+  background: #ffffff;
+  color: #263648;
+  border-radius: 5px;
+  padding: 2px 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.vr-modal-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.2px;
+  line-height: 1.5;
+  color: #1c2836;
+}
+.dt-buttons .dt-button {
+  font-size: 11.5px !important;
+  padding: 3px 9px !important;
+  border-radius: 4px !important;
+}
+.vr-empty-note {
+  background: #ffffff;
+  border: 1px dashed #c4d0df;
+  border-radius: 8px;
+  padding: 16px 18px;
+  color: var(--vr-muted);
+  font-size: 13px;
+  margin: 10px 0;
+}
+"
+
+js_txt <- "
+(function() {
+  window.valEscapeHtml = function(val) {
+    if (val === null || val === undefined) return '';
+    return String(val)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/\"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  };
+
+  window.valGetDtApi = function(tableId) {
+    var jq = window.jQuery;
+    if (!jq || !jq.fn || !jq.fn.DataTable) return null;
+    var wrap = document.getElementById(tableId);
+    if (!wrap) return null;
+    var bodyTbl = wrap.querySelector('.dataTables_scrollBody table.dataTable');
+    if (bodyTbl && jq.fn.DataTable.isDataTable(bodyTbl)) {
+      return jq(bodyTbl).DataTable();
+    }
+    var anyDt = wrap.querySelector('table.dataTable');
+    if (anyDt && jq.fn.DataTable.isDataTable(anyDt)) {
+      return jq(anyDt).DataTable();
+    }
+    var plainTbl = wrap.querySelector('table');
+    if (plainTbl && jq.fn.DataTable.isDataTable(plainTbl)) {
+      return jq(plainTbl).DataTable();
+    }
+    return null;
+  };
+
+  window.valFindColIdx = function(api, colName) {
+    if (!api || !colName) return -1;
+    var target = String(colName).trim();
+    var cols = api.settings()[0].aoColumns || [];
+    var tmp = document.createElement('div');
+    for (var i = 0; i < cols.length; i++) {
+      tmp.innerHTML = cols[i].sTitle || '';
+      var lbl = (tmp.textContent || tmp.innerText || '').trim();
+      if (lbl === target) return i;
+    }
+    return -1;
+  };
+
+  window.valBadgeTone = function(val) {
+    var s = String(val || '').toLowerCase();
+    if (!s || s === '—' || s === 'na') return 'neutral';
+    if (s.indexOf('high -') === 0 || s.indexOf('disagreement') !== -1 || s.indexOf('negative icer') !== -1 || s.indexOf('excluded:') === 0) return 'alert';
+    if (s.indexOf('medium -') === 0 || s.indexOf('confirm outcome') !== -1 || s.indexOf('verify in paper') !== -1 || s.indexOf('judgement call') !== -1 || s.indexOf('sheet mismatch') !== -1) return 'warn';
+    if (s === 'agreed' || s === 'ok' || s === 'kept' || s.indexOf('low -') === 0 || s.indexOf('recovered') !== -1) return 'good';
+    if (s.indexOf('kept (head-to-head') === 0 || s.indexOf('realigned') !== -1 || s.indexOf('logged review') !== -1 || s.indexOf('conversion index') !== -1) return 'info';
+    if (s.indexOf('dropped:') === 0 || s.indexOf('not scored') === 0 || s.indexOf('auto extraction') !== -1) return 'neutral';
+    return 'neutral';
+  };
+
+  window.valBadgeRender = function(data, type) {
+    var raw = (data === null || data === undefined) ? '' : String(data);
+    if (type !== 'display') return raw;
+    if (!raw) return '—';
+    var tone = window.valBadgeTone(raw);
+    return '<span class=\"vr-badge tone-' + tone + '\">' + window.valEscapeHtml(raw) + '</span>';
+  };
+
+  window.valSafeRender = function(data, type) {
+    var raw = (data === null || data === undefined) ? '' : String(data);
+    if (type !== 'display') return raw;
+    return window.valEscapeHtml(raw);
+  };
+
+  window.valTruncateRender = function(maxChars, tableId) {
+    return function(data, type, row, meta) {
+      var raw = (data === null || data === undefined) ? '' : String(data);
+      if (type !== 'display') return raw;
+      if (!raw) return '—';
+      if (raw.length <= maxChars && raw.indexOf('\\n') === -1) {
+        return window.valEscapeHtml(raw);
+      }
+      var flat = raw.replace(/\\s+/g, ' ').trim();
+      var shortTxt = flat.length > maxChars ? flat.slice(0, maxChars).trim() + '...' : flat;
+      return window.valEscapeHtml(shortTxt) +
+        ' <button type=\"button\" class=\"vr-more-btn\" data-vr-table=\"' + window.valEscapeHtml(tableId) +
+        '\" data-vr-row=\"' + meta.row + '\" data-vr-col=\"' + meta.col + '\">Full text</button>';
+    };
+  };
+
+  window.valSetActivePill = function(btn) {
+    var bar = btn ? btn.closest('.vr-filter-bar') : null;
+    if (!bar) return;
+    var pills = bar.querySelectorAll('.vr-pill');
+    for (var i = 0; i < pills.length; i++) {
+      pills[i].classList.remove('active');
+    }
+    btn.classList.add('active');
+  };
+
+  window.valApplyTierFilter = function(btn, tableId, tierToken, tierColName) {
+    window.valSetActivePill(btn);
+    var api = window.valGetDtApi(tableId);
+    if (!api) return;
+    var colIdx = window.valFindColIdx(api, tierColName || 'Record_Tier_Key');
+    if (colIdx < 0) return;
+    var pat = (!tierToken || tierToken === 'T3_ALL') ? '' : tierToken;
+    api.column(colIdx).search(pat, false, false).draw();
+  };
+
+  window.valApplyPillFilter = function(btn, tableId, colName, pattern, isRegex) {
+    window.valSetActivePill(btn);
+    var api = window.valGetDtApi(tableId);
+    if (!api) return;
+    var colIdx = window.valFindColIdx(api, colName);
+    if (colIdx < 0) return;
+    if (!pattern) {
+      api.column(colIdx).search('', false, false).draw();
+    } else {
+      api.column(colIdx).search(pattern, !!isRegex, false).draw();
+    }
+  };
+
+  window.valSwitchCmPanel = function(btn, panelId) {
+    window.valSetActivePill(btn);
+    var container = btn.closest('.vr-cm-switcher-block') || document;
+    var scopeRoot = container.parentElement || document;
+    var panels = scopeRoot.querySelectorAll('.vr-cm-panel');
+    for (var i = 0; i < panels.length; i++) {
+      if (panels[i].id === panelId) {
+        panels[i].classList.remove('vr-cm-hidden');
+      } else {
+        panels[i].classList.add('vr-cm-hidden');
+      }
+    }
+  };
+
+  window.valBindHeaderTips = function(tableId) {
+    var tipTag = document.getElementById(tableId + '_tips');
+    if (!tipTag) return;
+    var tips = {};
+    try { tips = JSON.parse(tipTag.textContent || '{}'); } catch (e) { return; }
+    var wrap = document.getElementById(tableId);
+    if (!wrap) return;
+    var ths = wrap.querySelectorAll('thead th');
+    for (var i = 0; i < ths.length; i++) {
+      var th = ths[i];
+      var lbl = (th.textContent || th.innerText || '').trim();
+      if (tips[lbl]) {
+        th.classList.add('vr-has-tip');
+        th.setAttribute('data-vr-tip', tips[lbl]);
+      }
+    }
+  };
+
+  window.valOpenModal = function(title, bodyText) {
+    var modal = document.getElementById('vr-cell-modal');
+    if (!modal) return;
+    document.getElementById('vr-modal-title').textContent = title || 'Full Cell Text';
+    document.getElementById('vr-modal-body').textContent = bodyText || '';
+    modal.classList.add('open');
+  };
+
+  window.valCloseModal = function() {
+    var modal = document.getElementById('vr-cell-modal');
+    if (modal) modal.classList.remove('open');
+  };
+
+  document.addEventListener('click', function(ev) {
+    var btn = ev.target.closest ? ev.target.closest('.vr-more-btn') : null;
+    if (btn) {
+      ev.preventDefault();
+      var tableId = btn.getAttribute('data-vr-table');
+      var rowIdx = parseInt(btn.getAttribute('data-vr-row'), 10);
+      var colIdx = parseInt(btn.getAttribute('data-vr-col'), 10);
+      var api = window.valGetDtApi(tableId);
+      if (api) {
+        var val = api.cell(rowIdx, colIdx).data();
+        var colObj = api.settings()[0].aoColumns[colIdx];
+        var tmp = document.createElement('div');
+        tmp.innerHTML = colObj ? colObj.sTitle : 'Full Text';
+        window.valOpenModal((tmp.textContent || 'Full Text').trim(), val === null || val === undefined ? '' : String(val));
+      }
+      return;
+    }
+    if (ev.target && ev.target.id === 'vr-cell-modal') {
+      window.valCloseModal();
+    }
+  });
+
+  document.addEventListener('keydown', function(ev) {
+    if (ev.key === 'Escape') window.valCloseModal();
+  });
+
+  document.addEventListener('mouseover', function(ev) {
+    var th = ev.target.closest ? ev.target.closest('th.vr-has-tip') : null;
+    var box = document.getElementById('vr-float-tip');
+    if (!th || !box) return;
+    var txt = th.getAttribute('data-vr-tip');
+    if (!txt) return;
+    box.textContent = txt;
+    box.style.display = 'block';
+    var rect = th.getBoundingClientRect();
+    var topPos = Math.max(8, rect.bottom + 6);
+    var leftPos = Math.min(window.innerWidth - 356, Math.max(8, rect.left));
+    box.style.top = topPos + 'px';
+    box.style.left = leftPos + 'px';
+  });
+
+  document.addEventListener('mouseout', function(ev) {
+    var th = ev.target.closest ? ev.target.closest('th.vr-has-tip') : null;
+    if (!th) return;
+    var box = document.getElementById('vr-float-tip');
+    if (box) box.style.display = 'none';
+  });
+
+  if (window.jQuery) {
+    window.jQuery(document).on('shown.bs.tab', 'a[data-toggle=\"tab\"]', function() {
+      var jq = window.jQuery;
+      if (jq.fn.DataTable) {
+        jq.fn.DataTable.tables({ visible: true, api: true }).columns.adjust();
+      }
+    });
+  }
+})();
+"
+
+htmltools::tagList(
+  htmltools::tags[["style"]](htmltools::HTML(css_txt)),
+  htmltools::tags[["div"]](id = "vr-float-tip"),
+  htmltools::tags[["div"]](
+    id = "vr-cell-modal",
+    role = "dialog",
+    `aria-modal` = "true",
+    htmltools::tags[["div"]](
+      class = "vr-modal-box",
+      htmltools::tags[["div"]](
+        class = "vr-modal-head",
+        htmltools::tags[["span"]](id = "vr-modal-title", "Full Cell Text"),
+        htmltools::tags[["button"]](
+          type = "button",
+          class = "vr-modal-close",
+          onclick = "window.valCloseModal()",
+          "Close"
+        )
+      ),
+      htmltools::tags[["div"]](id = "vr-modal-body", class = "vr-modal-body")
+    )
+  ),
+  htmltools::tags[["script"]](htmltools::HTML(js_txt))
+)
+}
+
+#' Make standardised, standalone-safe reviewer DataTable with JSON tooltips, badges & modal previews
+#' @param df Tibble or data frame to display.
+#' @param element_id_1L_chr Unique DOM `elementId` for reliable JS/filter targeting.
+#' @param tips_ls Named tooltip list from `make_header_tips_ls()`.
+#' @param hide_cols_chr Columns to keep searchable for JS filtering but hidden from display.
+#' @param badge_cols_chr Columns rendered as colour-coded status pills.
+#' @param truncate_cols_chr Columns truncated visually with a `'Full text'` modal button (full text preserved for search/export).
+#' @param max_chars_1L_int Maximum characters shown inline for truncated columns.
+#' @param page_len_1L_int Default rows per page.
+#' @param export_prefix_1L_chr Base filename for Copy/CSV/Excel exports.
+#' @param default_tier_1L_chr Optional initial tier filter (`"interv"`, `"primary"`, `"priority"`, `"all"`).
+#' @param tier_col_1L_chr Hidden tier-key column name.
+#' @param empty_msg_1L_chr Plain-English message shown when `df` has 0 rows.
+#' @return `htmltools::tagList` containing embedded JSON tooltips and the `DT::datatable` widget (or empty notice).
+#' @export
+make_reviewer_dt <- function(df,
+                             element_id_1L_chr,
+                             tips_ls              = NULL,
+                             hide_cols_chr        = c("Record_Tier_Key", "N_Dropped_Tier0_int", "N_Dropped_Tier1_int", "N_Dropped_Tier2_int"),
+                             badge_cols_chr       = c("Priority", "Index Flag", "Review Status", "Sheet Check", "Selection Action", "Change Type", "Flag Source"),
+                             truncate_cols_chr    = c(
+                               "Original Summary Cell", "Comparison (Intervention vs. Comparator)",
+                               "Intervention", "Comparator", "Dropped / Flagged Comparator",
+                               "Kept Comparison for This Intervention", "Why Flagged / Rule Basis",
+                               "What We Noticed", "Suggested Action", "Extracted Result", "Plain Explanation"
+                             ),
+                             max_chars_1L_int     = 130L,
+                             page_len_1L_int      = 25L,
+                             export_prefix_1L_chr = "validation_table",
+                             default_tier_1L_chr  = NULL,
+                             tier_col_1L_chr      = "Record_Tier_Key",
+                             empty_msg_1L_chr     = "No rows flagged in this view.") {
+  if (is.null(df) || !is.data.frame(df) || nrow(df) == 0L) {
+    return(htmltools::tags[["div"]](class = "vr-empty-note", empty_msg_1L_chr))
+  }
+
+  col_names <- names(df)
+  n_cols    <- length(col_names)
+  all_idx0  <- seq_len(n_cols) - 1L
+
+  hide_idx0  <- which(col_names %in% hide_cols_chr) - 1L
+  badge_idx0 <- which(col_names %in% intersect(badge_cols_chr, setdiff(col_names, hide_cols_chr))) - 1L
+  trunc_idx0 <- which(col_names %in% intersect(truncate_cols_chr, setdiff(col_names, c(hide_cols_chr, badge_cols_chr)))) - 1L
+  plain_idx0 <- setdiff(all_idx0, c(hide_idx0, badge_idx0, trunc_idx0))
+
+  col_defs <- list()
+  if (length(hide_idx0) > 0L) {
+    col_defs[[length(col_defs) + 1L]] <- list(visible = FALSE, targets = as.list(hide_idx0))
+  }
+  if (length(badge_idx0) > 0L) {
+    col_defs[[length(col_defs) + 1L]] <- list(
+      targets = as.list(badge_idx0),
+      render  = DT::JS("window.valBadgeRender")
+    )
+  }
+  if (length(trunc_idx0) > 0L) {
+    col_defs[[length(col_defs) + 1L]] <- list(
+      targets = as.list(trunc_idx0),
+      render  = DT::JS(sprintf(
+        "window.valTruncateRender(%d, %s)",
+        as.integer(max_chars_1L_int),
+        as.character(jsonlite::toJSON(element_id_1L_chr, auto_unbox = TRUE))
+      ))
+    )
+  }
+  if (length(plain_idx0) > 0L) {
+    col_defs[[length(col_defs) + 1L]] <- list(
+      targets = as.list(plain_idx0),
+      render  = DT::JS("window.valSafeRender")
+    )
+  }
+
+  # Embed only tooltips relevant to columns present in this table (JSON-safe, prevents </script> break)
+  tip_subset <- if (!is.null(tips_ls) && is.list(tips_ls)) {
+    tips_ls[intersect(col_names, names(tips_ls))]
+  } else {
+    list()
+  }
+  tip_json <- as.character(jsonlite::toJSON(tip_subset, auto_unbox = TRUE))
+  tip_json <- gsub("</", "<\\/", tip_json, fixed = TRUE)
+
+  # Optional initial tier search applied on widget init
+  search_cols_opt <- NULL
+  if (!is.null(default_tier_1L_chr) && tier_col_1L_chr %in% col_names) {
+    tier_token <- switch(
+      default_tier_1L_chr,
+      interv   = "T0_INTERVENTION",
+      primary  = "T1_PRIMARY",
+      priority = "T2_PRIORITY",
+      all      = "",
+      ""
+    )
+    if (nzchar(tier_token)) {
+      sc_ls <- vector("list", n_cols)
+      t_idx <- which(col_names == tier_col_1L_chr)
+      sc_ls[[t_idx]] <- list(search = tier_token)
+      search_cols_opt <- sc_ls
+    }
+  }
+
+  init_js <- DT::JS(sprintf(
+    "function(settings, json) { window.valBindHeaderTips(%s); }",
+    as.character(jsonlite::toJSON(element_id_1L_chr, auto_unbox = TRUE))
+  ))
+
+  opts_ls <- list(
+    dom            = "Bfrtip",
+    buttons        = list(
+      list(extend = "copy",  text = "Copy",  exportOptions = list(columns = ":visible", orthogonal = "export")),
+      list(extend = "csv",   text = "CSV",   filename = export_prefix_1L_chr, exportOptions = list(columns = ":visible", orthogonal = "export")),
+      list(extend = "excel", text = "Excel", filename = export_prefix_1L_chr, exportOptions = list(columns = ":visible", orthogonal = "export"))
+    ),
+    pageLength     = as.integer(page_len_1L_int),
+    lengthMenu     = list(c(15L, 25L, 50L, 100L, -1L), c("15", "25", "50", "100", "All")),
+    scrollX        = TRUE,
+    autoWidth      = FALSE,
+    deferRender    = TRUE,
+    columnDefs     = col_defs,
+    initComplete   = init_js,
+    orderClasses   = FALSE
+  )
+  if (!is.null(search_cols_opt)) {
+    opts_ls[["searchCols"]] <- search_cols_opt
+  }
+
+  dt_obj <- DT::datatable(
+    df,
+    elementId  = element_id_1L_chr,
+    rownames   = FALSE,
+    escape     = FALSE,
+    filter     = "top",
+    extensions = "Buttons",
+    class      = "display compact stripe hover",
+    options    = opts_ls
+  )
+
+  htmltools::tagList(
+    htmltools::tags[["script"]](
+      type = "application/json",
+      id   = paste0(element_id_1L_chr, "_tips"),
+      htmltools::HTML(tip_json)
+    ),
+    dt_obj
+  )
+}
+
 #' Build Interactive HTML Reviewer Guide Header
 #'
 #' Generates a self-contained HTML summary banner and collapsible reviewer guide explaining QA statuses and flags.
@@ -6241,6 +9557,502 @@ make_reviewer_guide_html <- function(
     htmltools::HTML(body_html)
   )
 }
+
+#' Generate standalone R Markdown source lines for a cohort validation report
+#' @param report_ls Output list returned by `make_cohort_report_ls()`.
+#' @return Character vector of R Markdown lines.
+#' @export
+make_reviewer_rmd_chr <- function(report_ls) {
+  title_1L <- sprintf("%s — Input Validation Review", report_ls[["cohort_1L"]])
+  sub_1L <- sprintf(
+    "%d studies | %d (1 per Intervention) | %d (1 per Comparison) | %d total records | Perspective priority: %s",
+    report_ls[["n_studies"]], report_ls[["n_interv"]], report_ls[["n_primary"]],
+    report_ls[["n_all"]], report_ls[["persp_order_lbl_1L"]]
+  )
+  safe_yaml <- function(x) gsub('"', '\\"', as.character(x), fixed = TRUE)
+
+  has_manuscript_1L_lgl <- is.list(report_ls[["manuscript_ls"]]) &&
+    isTRUE(report_ls[["manuscript_ls"]][["has_manuscript_1L_lgl"]])
+
+  tab9_chr <- if (has_manuscript_1L_lgl) {
+    c(
+      "",
+      "## 9. Manuscript Summary",
+      "",
+      "```{r tab9_kpis, echo=FALSE, message=FALSE, warning=FALSE}",
+      'ms_ls <- report_ls[["manuscript_ls"]]',
+      'n_snap_diff <- ms_ls[["n_snapshot_diff_1L_int"]]',
+      'n_intv_diff <- ms_ls[["n_interv_diff_1L_int"]]',
+      'n_prim_diff <- ms_ls[["n_primary_diff_1L_int"]]',
+      'n_excl_flag <- ms_ls[["n_excl_flag_1L_int"]]',
+      'n_open_flag <- ms_ls[["n_open_flag_1L_int"]]',
+      'val_txt_1L  <- ms_ls[["validity_summary_1L_chr"]]',
+      'has_snap_lgl <- !is.null(ms_ls[["snapshot_ls"]])',
+      'is_val_ok_lgl <- !is.na(val_txt_1L) && grepl(paste0("^([0-9]+) / \\\\1 TRUE", intToUtf8(36L)), val_txt_1L)',
+      'make_kpi_cards_html(list(',
+      '  list(label = "Summary Evaluations", value = ms_ls[["n_manuscript_eval_1L_int"]], sub = paste0(ms_ls[["n_summary_rows_1L_int"]], " rows in summary sheet"), tone = "info"),',
+      '  list(label = "Snapshot Diff Cells", value = if (has_snap_lgl) n_snap_diff else "—", sub = if (has_snap_lgl) ms_ls[["snapshot_lbl_1L_chr"]] else "No frozen snapshot supplied", tone = if (!has_snap_lgl) "neutral" else if (identical(n_snap_diff, 0L)) "good" else "warn"),',
+      '  list(label = "1/Interv Diff Rows", value = if (!is.na(n_intv_diff)) n_intv_diff else "—", sub = "Summary vs. 1 per Intervention", tone = if (is.na(n_intv_diff)) "neutral" else if (identical(n_intv_diff, 0L)) "good" else "warn"),',
+      '  list(label = "1/Comp Diff Rows", value = if (!is.na(n_prim_diff)) n_prim_diff else "—", sub = "Summary vs. 1 per Comparison", tone = if (is.na(n_prim_diff)) "neutral" else if (identical(n_prim_diff, 0L)) "good" else "warn"),',
+      '  list(label = "Exclusion / Scope Notes", value = n_excl_flag, sub = paste0(n_open_flag, " open double-check notes"), tone = if (n_excl_flag > 0L) "alert" else if (n_open_flag > 0L) "warn" else "good"),',
+      '  list(label = "Validity Check", value = if (!is.na(val_txt_1L)) val_txt_1L else "N/A", sub = if (!is.na(val_txt_1L)) "Summary sheet column" else "Column not present", tone = if (is.na(val_txt_1L)) "neutral" else if (is_val_ok_lgl) "good" else "warn")',
+      '))',
+      "```",
+      "",
+      "### 9A. Interventions by Delivery Settings (Live Summary Mirror)",
+      "",
+      "```{r tab9a_mirror, echo=FALSE, message=FALSE, warning=FALSE}",
+      'htmltools::tagList(',
+      '  htmltools::tags[["div"]](class = "vr-callout", htmltools::HTML(paste0(',
+      '    "<strong>Dynamic manuscript mirror:</strong> Generated directly from <code>updated_inputs_ls[[\\"summary\\"]]</code> (non-clinical label: <strong>",',
+      '    htmltools::htmlEscape(ms_ls[["non_clinical_lbl_1L_chr"]]),',
+      '    "</strong>). <strong>All settings</strong> subtotal rows are bolded and zero counts are left blank."',
+      '  ))),',
+      '  make_manuscript_table_html(ms_ls[["mirror_ls"]], footnotes_chr = ms_ls[["footnotes_chr"]])',
+      ')',
+      "```",
+      "",
+      "#### Downloadable Flat Mirror Table (CSV / Excel)",
+      "",
+      "```{r tab9a_mirror_dt, echo=FALSE, message=FALSE, warning=FALSE}",
+      'mirror_flat_tb <- ms_ls[["mirror_ls"]][["numeric_tb"]]',
+      'if (is.data.frame(mirror_flat_tb)) {',
+      '  mirror_flat_tb <- dplyr::select(mirror_flat_tb, -dplyr::any_of("Is_Subtotal_lgl"))',
+      '}',
+      'make_reviewer_dt(',
+      '  mirror_flat_tb,',
+      '  element_id_1L_chr    = "dt_ms_mirror",',
+      '  tips_ls              = report_ls[["tips_ls"]],',
+      '  badge_cols_chr       = character(0),',
+      '  truncate_cols_chr    = character(0),',
+      '  page_len_1L_int      = 25L,',
+      '  export_prefix_1L_chr = paste0(pfx, "_manuscript_mirror"),',
+      '  empty_msg_1L_chr     = "No manuscript mirror rows available."',
+      ')',
+      "```",
+      "",
+      "### 9B. Frozen Manuscript Snapshot Check (Version-Drift Audit)",
+      "",
+      "```{r tab9b_snapshot, echo=FALSE, message=FALSE, warning=FALSE}",
+      'if (!is.null(ms_ls[["snapshot_ls"]])) {',
+      '  snap_ls   <- ms_ls[["snapshot_ls"]]',
+      '  snap_msg  <- if (identical(as.integer(snap_ls[["n_diff_cells"]]), 0L)) {',
+      '    paste0("<strong>Exact parity:</strong> Zero differing sub-setting cells between the live summary mirror and <strong>", htmltools::htmlEscape(ms_ls[["snapshot_lbl_1L_chr"]]), "</strong>.")',
+      '  } else {',
+      '    paste0("<strong>Version drift detected:</strong> <strong>", snap_ls[["n_diff_cells"]], "</strong> sub-setting cell(s) differ between the live summary mirror and <strong>", htmltools::htmlEscape(ms_ls[["snapshot_lbl_1L_chr"]]), "</strong>. Diffs are computed as <em>Snapshot minus Summary Mirror</em> — treat this as a drift audit rather than assuming either version supersedes the other.")',
+      '  }',
+      '  htmltools::tagList(',
+      '    htmltools::tags[["div"]](class = "vr-callout", htmltools::HTML(snap_msg)),',
+      '    htmltools::tags[["h4"]]("Snapshot vs. Live Summary Mirror — Grand Totals"),',
+      '    make_reviewer_dt(',
+      '      snap_ls[["totals_tb"]],',
+      '      element_id_1L_chr    = "dt_ms_snap_totals",',
+      '      tips_ls              = report_ls[["tips_ls"]],',
+      '      badge_cols_chr       = character(0),',
+      '      truncate_cols_chr    = character(0),',
+      '      page_len_1L_int      = 10L,',
+      '      export_prefix_1L_chr = paste0(pfx, "_manuscript_snapshot_totals")',
+      '    ),',
+      '    htmltools::tags[["h4"]]("Differing Sub-Setting Cells"),',
+      '    make_reviewer_dt(',
+      '      snap_ls[["diff_tb"]],',
+      '      element_id_1L_chr    = "dt_ms_snap_diff",',
+      '      tips_ls              = report_ls[["tips_ls"]],',
+      '      badge_cols_chr       = character(0),',
+      '      truncate_cols_chr    = character(0),',
+      '      page_len_1L_int      = 25L,',
+      '      export_prefix_1L_chr = paste0(pfx, "_manuscript_snapshot_diffs"),',
+      '      empty_msg_1L_chr     = "Zero differing sub-setting cells — exact cell-for-cell parity with the frozen snapshot."',
+      '    )',
+      '  )',
+      '} else {',
+      '  htmltools::tags[["div"]](class = "vr-callout", "No frozen manuscript snapshot was supplied for this run.")',
+      '}',
+      "```",
+      "",
+      "### 9C. Pipeline Reconciliation (Summary Mirror vs. Automated Tiers)",
+      "",
+      "```{r tab9c_callout, echo=FALSE, message=FALSE, warning=FALSE}",
+      'htmltools::tags[["div"]](class = "vr-callout", htmltools::HTML(',
+      '  "<strong>Row-level audit:</strong> <code>Diff_n = Tier_n - MS_n</code> (negative = fewer rows in the automated pipeline tier; positive = extra rows in the pipeline tier). Optional triage notes (<code>Triage_Bucket</code>, <code>Owner</code>) join on both <code>summary_row_idx</code> and <code>Study_ID</code>; unmatched rows display <em>Unreviewed / new diff</em>."',
+      '))',
+      "```",
+      "",
+      "```{r tab9c_reconcile, echo=FALSE, message=FALSE, warning=FALSE}",
+      'tier_lbls_chr <- c(',
+      '  interv   = "1 per Intervention",',
+      '  primary  = "1 per Comparison",',
+      '  priority = "Priority: ICER over INMB/CBA",',
+      '  all      = "All Records"',
+      ')',
+      'rec_names_chr <- names(ms_ls[["reconcile_ls"]])',
+      'rec_tags_ls <- lapply(rec_names_chr, function(tr_1L) {',
+      '  rec_obj_ls <- ms_ls[["reconcile_ls"]][[tr_1L]]',
+      '  tag_tb     <- ms_ls[["reconcile_tagged_ls"]][[tr_1L]]',
+      '  tr_lbl_1L  <- if (tr_1L %in% names(tier_lbls_chr)) unname(tier_lbls_chr[tr_1L]) else tr_1L',
+      '  tot_tag <- if (is.data.frame(rec_obj_ls[["totals_tb"]]) && nrow(rec_obj_ls[["totals_tb"]]) > 0L) {',
+      '    make_reviewer_dt(',
+      '      rec_obj_ls[["totals_tb"]],',
+      '      element_id_1L_chr    = paste0("dt_ms_rec_tot_", tr_1L),',
+      '      tips_ls              = report_ls[["tips_ls"]],',
+      '      badge_cols_chr       = character(0),',
+      '      truncate_cols_chr    = character(0),',
+      '      page_len_1L_int      = 10L,',
+      '      export_prefix_1L_chr = paste0(pfx, "_reconcile_totals_", tr_1L)',
+      '    )',
+      '  } else {',
+      '    NULL',
+      '  }',
+      '  owner_bar <- if (is.data.frame(tag_tb) && nrow(tag_tb) > 0L && "Owner" %in% names(tag_tb) && dplyr::n_distinct(tag_tb[["Owner"]]) > 1L) {',
+      '    owner_vals_chr <- sort(unique(dplyr::coalesce(as.character(tag_tb[["Owner"]]), "Pending review")))',
+      '    owner_pills_ls <- lapply(owner_vals_chr, function(ov_1L) list(label = ov_1L, pattern = ov_1L, regex = FALSE))',
+      '    make_pill_filter_bar_html(paste0("dt_ms_rec_", tr_1L), "Owner", owner_pills_ls, bar_label_1L_chr = "Owner:", df_opt = tag_tb)',
+      '  } else {',
+      '    NULL',
+      '  }',
+      '  diff_tag <- make_reviewer_dt(',
+      '    tag_tb,',
+      '    element_id_1L_chr    = paste0("dt_ms_rec_", tr_1L),',
+      '    tips_ls              = report_ls[["tips_ls"]],',
+      '    badge_cols_chr       = character(0),',
+      '    truncate_cols_chr    = character(0),',
+      '    page_len_1L_int      = 25L,',
+      '    export_prefix_1L_chr = paste0(pfx, "_manuscript_reconcile_", tr_1L),',
+      '    empty_msg_1L_chr     = "Zero differing summary rows — exact parity with this pipeline tier."',
+      '  )',
+      '  htmltools::tagList(',
+      '    htmltools::tags[["h4"]](sprintf("Summary Mirror vs. %s (%d differing summary row(s))", tr_lbl_1L, if (is.data.frame(tag_tb)) nrow(tag_tb) else 0L)),',
+      '    tot_tag,',
+      '    owner_bar,',
+      '    diff_tag',
+      '  )',
+      '})',
+      'if (length(rec_tags_ls) > 0L) {',
+      '  htmltools::tagList(rec_tags_ls)',
+      '} else {',
+      '  htmltools::tags[["div"]](class = "vr-callout", "No pipeline tiers were configured for reconciliation.")',
+      '}',
+      "```",
+      "",
+      "### 9D. Summary Sheet Notes, Scope & Validity Watchlist",
+      "",
+      "```{r tab9d_notes, echo=FALSE, message=FALSE, warning=FALSE}",
+      'val_note_1L <- if (!is.na(ms_ls[["validity_summary_1L_chr"]])) {',
+      '  paste0(" <strong>Validity check:</strong> ", htmltools::htmlEscape(ms_ls[["validity_summary_1L_chr"]]), ".")',
+      '} else {',
+      '  ""',
+      '}',
+      'notes_pills_ls <- list(',
+      '  list(label = "Exclusion / Scope",          pattern = "Exclusion / Scope",          regex = FALSE),',
+      '  list(label = "Open Action / Double-Check", pattern = "Open Action / Double-Check", regex = FALSE),',
+      '  list(label = "Verdict Revision",           pattern = "Verdict Revision",           regex = FALSE),',
+      '  list(label = "Closed / Checked",           pattern = "Closed / Checked",           regex = FALSE),',
+      '  list(label = "Other Note",                 pattern = "Other Note",                 regex = FALSE)',
+      ')',
+      'htmltools::tagList(',
+      '  htmltools::tags[["div"]](class = "vr-callout", htmltools::HTML(paste0(',
+      '    "<strong>Automated scan of summary-sheet notes &amp; scope flags:</strong> ",',
+      '    nrow(ms_ls[["notes_tb"]]), " item(s) surfaced (", ms_ls[["n_excl_flag_1L_int"]],',
+      '    " exclusion/scope, ", ms_ls[["n_open_flag_1L_int"]], " open double-check).", val_note_1L',
+      '  ))),',
+      '  make_pill_filter_bar_html("dt_ms_notes", "Status", notes_pills_ls, bar_label_1L_chr = "Status:", df_opt = ms_ls[["notes_tb"]]),',
+      '  make_reviewer_dt(',
+      '    ms_ls[["notes_tb"]],',
+      '    element_id_1L_chr    = "dt_ms_notes",',
+      '    tips_ls              = report_ls[["tips_ls"]],',
+      '    badge_cols_chr       = character(0),',
+      '    truncate_cols_chr    = c("Text"),',
+      '    page_len_1L_int      = 25L,',
+      '    export_prefix_1L_chr = paste0(pfx, "_manuscript_summary_notes"),',
+      '    empty_msg_1L_chr     = "No non-blank Notes, scope/exclusion flags, or failed Validity checks found in summary."',
+      '  )',
+      ')',
+      "```",
+      ""
+    )
+  } else {
+    character(0L)
+  }
+
+  c(
+    "---",
+    sprintf('title: "%s"', safe_yaml(title_1L)),
+    sprintf('subtitle: "%s"', safe_yaml(sub_1L)),
+    sprintf('date: "Generated %s"', format(Sys.Date(), "%Y-%m-%d")),
+    "output:",
+    "  html_document:",
+    "    self_contained: true",
+    "    theme: flatly",
+    "    toc: false",
+    "---",
+    "",
+    "```{r setup_assets, echo=FALSE, message=FALSE, warning=FALSE}",
+    "knitr::opts_chunk[['set']](echo = FALSE, message = FALSE, warning = FALSE)",
+    'def_t <- report_ls[["default_tier_1L"]]',
+    'pfx   <- tolower(report_ls[["cohort_tag_1L"]])',
+    "make_reviewer_assets_html()",
+    "```",
+    "",
+    "# {.tabset .tabset-fade}",
+    "",
+    "## 1. Overview",
+    "",
+    "```{r overview_kpis, echo=FALSE, message=FALSE, warning=FALSE}",
+    'def_tb <- switch(def_t,',
+    '  interv   = dplyr::filter(report_ls[["full_tb"]], .data[["Primary (1/Interv)"]] == "Yes"),',
+    '  primary  = dplyr::filter(report_ls[["full_tb"]], .data[["Primary (1/Comp)"]] == "Yes"),',
+    '  priority = dplyr::filter(report_ls[["full_tb"]], .data[["In Priority Set"]] == "Yes"),',
+    '  report_ls[["full_tb"]]',
+    ')',
+    'n_dis_def  <- sum(def_tb[["Review Status"]] == "Action: Check disagreement", na.rm = TRUE)',
+    'n_high_iss <- sum(report_ls[["issues_tb"]][["Priority"]] == "High - Check Source", na.rm = TRUE)',
+    'n_agr_def  <- sum(def_tb[["Review Status"]] == "Agreed", na.rm = TRUE)',
+    'pct_agr    <- if (nrow(def_tb) > 0L) paste0(round(100 * n_agr_def / nrow(def_tb), 1L), "%") else "—"',
+    'make_kpi_cards_html(list(',
+    '  list(label = "Studies", value = report_ls[["n_studies"]], sub = paste0(report_ls[["n_all"]], " total extracted records"), tone = "info"),',
+    '  list(label = "1 per Intervention", value = report_ls[["n_interv"]], sub = paste0(report_ls[["n_primary"]], " in 1 per Comparison"), tone = "info"),',
+    '  list(label = "Tab 2 High-Priority Flags", value = n_high_iss, sub = paste0(nrow(report_ls[["issues_tb"]]), " total logged/auto flags"), tone = if (n_high_iss > 0L) "alert" else "good"),',
+    '  list(label = "Exact Agreement (Opening Tier)", value = pct_agr, sub = paste0(n_agr_def, " / ", nrow(def_tb), " rows agreed"), tone = "good"),',
+    '  list(label = "Disagreements (Opening Tier)", value = n_dis_def, sub = "See Tab 4 for rule details", tone = if (n_dis_def > 0L) "warn" else "good"),',
+    '  list(label = "Tab 5B Audited Drops", value = nrow(report_ls[["interv_dropped_tb"]]), sub = paste0(report_ls[["n_med_excl"]], " out-of-scope rows in ", report_ls[["n_med_studies"]], " studies"), tone = "neutral")',
+    '))',
+    "```",
+    "",
+    "```{r overview_guide, echo=FALSE, message=FALSE, warning=FALSE}",
+    'htmltools::tags[["div"]](class = "vr-callout", htmltools::HTML(paste0(',
+    '  "<strong>How records are ranked:</strong> Longest time horizon wins first, followed by <strong>",',
+    '  htmltools::htmlEscape(report_ls[["persp_order_lbl_1L"]]), "</strong> perspective, and CUA &gt; CBA &gt; ROI &gt; CEA. ",',
+    '  if (isTRUE(report_ls[["has_excl_fn_lgl"]])) {',
+    '    paste0("Out-of-scope arms (<strong>", htmltools::htmlEscape(report_ls[["exclude_lbl_1L"]]), "</strong>) are excluded from 1/Interv, 1/Comp, and Priority tiers but remain auditable on Tabs 2, 5B, and 8.")',
+    '  } else {',
+    '    "No intervention-exclusion filter was applied in this run."',
+    '  }',
+    ')))',
+    "```",
+    "",
+    "### Record-Set Coverage & Agreement Summary",
+    "",
+    "```{r overview_scope_dt, echo=FALSE, message=FALSE, warning=FALSE}",
+    'make_reviewer_dt(',
+    '  report_ls[["scope_tb"]],',
+    '  element_id_1L_chr    = "dt_scope",',
+    '  tips_ls              = report_ls[["tips_ls"]],',
+    '  badge_cols_chr       = character(0),',
+    '  truncate_cols_chr    = character(0),',
+    '  page_len_1L_int      = 15L,',
+    '  export_prefix_1L_chr = paste0(pfx, "_scope_summary")',
+    ')',
+    "```",
+    "",
+    "### Reviewer Verdict vs. Automated Rules (Confusion Matrix)",
+    "",
+    "```{r cm_switcher, echo=FALSE, message=FALSE, warning=FALSE}",
+    'make_cm_switcher_html(report_ls[["cm_panels_meta"]])',
+    "```",
+    "",
+    "```{r cm_panels, echo=FALSE, message=FALSE, warning=FALSE}",
+    "htmltools::tagList(",
+    '  make_confusion_heatmap_html(report_ls[["cm_interv_ls"]],   report_ls[["cm_interv_heading_1L"]],   panel_id_1L_chr = "cm_interv",   hidden_1L_lgl = !identical(def_t, "interv")),',
+    '  make_confusion_heatmap_html(report_ls[["cm_primary_ls"]],  report_ls[["cm_primary_heading_1L"]],  panel_id_1L_chr = "cm_primary",  hidden_1L_lgl = !identical(def_t, "primary")),',
+    '  make_confusion_heatmap_html(report_ls[["cm_priority_ls"]], report_ls[["cm_priority_heading_1L"]], panel_id_1L_chr = "cm_priority", hidden_1L_lgl = !identical(def_t, "priority")),',
+    '  make_confusion_heatmap_html(report_ls[["cm_all_ls"]],      report_ls[["cm_all_heading_1L"]],      panel_id_1L_chr = "cm_all",      hidden_1L_lgl = !identical(def_t, "all"))',
+    ")",
+    "```",
+    "",
+    "## 2. Data Input Issues",
+    "",
+    "```{r tab2_filters, echo=FALSE, message=FALSE, warning=FALSE}",
+    "htmltools::tagList(",
+    '  make_pill_filter_bar_html("dt_issues", "Priority", list(',
+    '    list(label = "High - Check Source", pattern = "High - Check Source", regex = FALSE),',
+    '    list(label = "Medium - Review",     pattern = "Medium - Review",     regex = FALSE),',
+    '    list(label = "Low - Info",          pattern = "Low - Info",          regex = FALSE)',
+    '  ), bar_label_1L_chr = "Priority:", df_opt = report_ls[["issues_tb"]]),',
+    '  make_pill_filter_bar_html("dt_issues", "Flag Source", list(',
+    '    list(label = "Logged Review Note",    pattern = "Logged Review Note",    regex = FALSE),',
+    '    list(label = "Sheet Mismatch",        pattern = "Sheet Mismatch",        regex = FALSE),',
+    '    list(label = "Conversion Index",      pattern = "Conversion Index",      regex = FALSE),',
+    '    list(label = "Auto Extraction Check", pattern = "Auto Extraction Check", regex = FALSE)',
+    '  ), bar_label_1L_chr = "Flag source:", df_opt = report_ls[["issues_tb"]])',
+    ")",
+    "```",
+    "",
+    "```{r tab2_dt, echo=FALSE, message=FALSE, warning=FALSE}",
+    'make_reviewer_dt(',
+    '  report_ls[["issues_tb"]],',
+    '  element_id_1L_chr    = "dt_issues",',
+    '  tips_ls              = report_ls[["tips_ls"]],',
+    '  export_prefix_1L_chr = paste0(pfx, "_data_input_issues"),',
+    '  empty_msg_1L_chr     = "No data input issues or manual review notes flagged for this cohort."',
+    ')',
+    "```",
+    "",
+    "## 3. Sheet & Currency Checks",
+    "",
+    "### Summary vs. Extended Sheet Mismatches",
+    "",
+    "```{r tab3_sheet_dt, echo=FALSE, message=FALSE, warning=FALSE}",
+    'make_reviewer_dt(',
+    '  report_ls[["conv_ls"]][["row_tb"]],',
+    '  element_id_1L_chr    = "dt_sheet",',
+    '  tips_ls              = report_ls[["tips_ls"]],',
+    '  truncate_cols_chr    = c("Summary Sheet", "Audit Note", paste0("Extended Cost (", report_ls[["target_lbl_1L"]], ")")),',
+    '  page_len_1L_int      = 15L,',
+    '  export_prefix_1L_chr = paste0(pfx, "_sheet_mismatches"),',
+    '  empty_msg_1L_chr     = "Zero Summary vs. Extended sheet mismatches flagged."',
+    ')',
+    "```",
+    "",
+    "### Paper-Level Currency / CPI / PPP Conversion Audit",
+    "",
+    "```{r tab3_index_dt, echo=FALSE, message=FALSE, warning=FALSE}",
+    "htmltools::tagList(",
+    '  make_pill_filter_bar_html("dt_index", "Index Flag", list(',
+    '    list(label = "High - Check Source", pattern = "High - Check Source", regex = FALSE),',
+    '    list(label = "Medium - Review",     pattern = "Medium - Review",     regex = FALSE),',
+    '    list(label = "OK",                  pattern = paste0("^OK", intToUtf8(36L)), regex = TRUE)',
+    '  ), bar_label_1L_chr = "Index flag:", df_opt = report_ls[["conv_ls"]][["idx_tb"]]),',
+    '  make_reviewer_dt(',
+    '    report_ls[["conv_ls"]][["idx_tb"]],',
+    '    element_id_1L_chr    = "dt_index",',
+    '    tips_ls              = report_ls[["tips_ls"]],',
+    '    truncate_cols_chr    = c("Flag Detail", "Notes"),',
+    '    page_len_1L_int      = 25L,',
+    '    export_prefix_1L_chr = paste0(pfx, "_currency_index"),',
+    '    empty_msg_1L_chr     = "No currency/conversion audit table supplied for this cohort."',
+    '  )',
+    ")",
+    "```",
+    "",
+    "## 4. CE Assessment Check",
+    "",
+    "```{r tab4_callout, echo=FALSE, message=FALSE, warning=FALSE}",
+    'low_s  <- paste0(report_ls[["currency_sym_1L"]], transform_fmt_amt_chr(report_ls[["t_low_1L"]]))',
+    'high_s <- paste0(report_ls[["currency_sym_1L"]], transform_fmt_amt_chr(report_ls[["t_high_1L"]]))',
+    'prob_s <- paste0(round(100 * report_ls[["prob_cut_1L"]]), "%")',
+    'gt_txt <- if (isTRUE(report_ls[["gt_high_not_ce_1L_lgl"]])) {',
+    '  paste0("Point estimates above ", high_s, " are scored <strong>Not CE</strong> regardless of CI/probability (upper-threshold rule).")',
+    '} else {',
+    '  paste0("Point estimates above ", high_s, " are evaluated against ", high_s, " using CI or probability evidence.")',
+    '}',
+    'htmltools::tags[["div"]](class = "vr-callout", htmltools::HTML(paste0(',
+    '  "<strong>Automated CE thresholds:</strong> Lower WTP = <strong>", htmltools::htmlEscape(low_s),',
+    '  "</strong> | Upper WTP = <strong>", htmltools::htmlEscape(high_s),',
+    '  "</strong> | Minimum CE probability = <strong>", htmltools::htmlEscape(prob_s), "</strong>. ", gt_txt',
+    ')))',
+    "```",
+    "",
+    "```{r tab4_filters, echo=FALSE, message=FALSE, warning=FALSE}",
+    "htmltools::tagList(",
+    '  make_tier_filter_bar_html("dt_ce", report_ls[["tier_counts_ls"]], default_tier_1L_chr = def_t),',
+    '  make_pill_filter_bar_html("dt_ce", "Review Status", list(',
+    '    list(label = "Disagreements",        pattern = "Action: Check disagreement",           regex = FALSE),',
+    '    list(label = "Negative ICER sign",   pattern = "Action: Check negative ICER sign",     regex = FALSE),',
+    '    list(label = "Confirm outcome unit", pattern = "Action: Confirm outcome unit",         regex = FALSE),',
+    '    list(label = "Verify (no CI)",       pattern = "Verify in paper (no CI extracted)",    regex = FALSE),',
+    '    list(label = "ROI > 1 judgement",    pattern = "ROI > 1 (judgement call)",             regex = FALSE),',
+    '    list(label = "Natural unit",         pattern = "Natural-unit result (judgement call)", regex = FALSE),',
+    '    list(label = "Not scored",           pattern = "Not scored (missing / not reported)",  regex = FALSE),',
+    '    list(label = "Agreed",               pattern = "Agreed",                               regex = FALSE)',
+    '  ), bar_label_1L_chr = "Review status:", df_opt = report_ls[["ce_tb"]])',
+    ")",
+    "```",
+    "",
+    "```{r tab4_dt, echo=FALSE, message=FALSE, warning=FALSE}",
+    'make_reviewer_dt(',
+    '  report_ls[["ce_tb"]],',
+    '  element_id_1L_chr    = "dt_ce",',
+    '  tips_ls              = report_ls[["tips_ls"]],',
+    '  default_tier_1L_chr  = def_t,',
+    '  export_prefix_1L_chr = paste0(pfx, "_ce_assessment")',
+    ')',
+    "```",
+    "",
+    "## 5A. Overlapping Metrics",
+    "",
+    "```{r tab5a_dt, echo=FALSE, message=FALSE, warning=FALSE}",
+    "htmltools::tagList(",
+    '  htmltools::tags[["div"]](class = "vr-callout", "Audit of INMB/NMB/CBA/ROI rows dropped from the Priority tier because an ICER exists for the same study, comparison, horizon, perspective, and outcome."),',
+    '  make_reviewer_dt(',
+    '    report_ls[["overlap_tb"]],',
+    '    element_id_1L_chr    = "dt_overlap",',
+    '    tips_ls              = report_ls[["tips_ls"]],',
+    '    truncate_cols_chr    = c("Comparison (Intervention vs. Comparator)", "Dropped Result", "Kept Primary Metric in Same Cell"),',
+    '    export_prefix_1L_chr = paste0(pfx, "_overlapping_metrics"),',
+    '    empty_msg_1L_chr     = "No overlapping INMB/CBA/ROI rows were dropped."',
+    '  )',
+    ")",
+    "```",
+    "",
+    "## 5B. Dropped & Excluded",
+    "",
+    "```{r tab5b_dt, echo=FALSE, message=FALSE, warning=FALSE}",
+    'drop_pills <- list(',
+    '  list(label = "Kept (H2H only)",                         pattern = "Kept (head-to-head comparator only)", regex = FALSE),',
+    '  list(label = "Dropped: active H2H",                     pattern = "Dropped: active head-to-head comparator", regex = FALSE),',
+    '  list(label = "Dropped: secondary to TAU",               pattern = "Dropped: secondary to TAU / Standard care", regex = FALSE),',
+    '  list(label = "Dropped: Waitlist / Combo / Psych / Other", pattern = "^Dropped: (secondary to Waitlist|more complex|psychotherapy|secondary comparator)", regex = TRUE)',
+    ')',
+    'if (isTRUE(report_ls[["has_excl_fn_lgl"]])) {',
+    '  drop_pills <- c(list(list(label = "Excluded (out of scope)", pattern = report_ls[["exclude_reason_1L"]], regex = FALSE)), drop_pills)',
+    '}',
+    "htmltools::tagList(",
+    '  make_pill_filter_bar_html("dt_drop5b", "Selection Action", drop_pills, bar_label_1L_chr = "Selection action:", df_opt = report_ls[["interv_dropped_tb"]]),',
+    '  make_reviewer_dt(',
+    '    report_ls[["interv_dropped_tb"]],',
+    '    element_id_1L_chr    = "dt_drop5b",',
+    '    tips_ls              = report_ls[["tips_ls"]],',
+    '    export_prefix_1L_chr = paste0(pfx, "_dropped_and_excluded"),',
+    '    empty_msg_1L_chr     = "No secondary comparator drops or out-of-scope exclusions in this cohort."',
+    '  )',
+    ")",
+    "```",
+    "",
+    "## 6. Change History",
+    "",
+    "```{r tab6_dt, echo=FALSE, message=FALSE, warning=FALSE}",
+    'make_reviewer_dt(',
+    '  report_ls[["changes_tb"]],',
+    '  element_id_1L_chr    = "dt_changes",',
+    '  tips_ls              = report_ls[["tips_ls"]],',
+    '  export_prefix_1L_chr = paste0(pfx, "_change_history"),',
+    '  empty_msg_1L_chr     = "No prior baseline lock supplied (or zero changes detected between locks)."',
+    ')',
+    "```",
+    "",
+    "## 7. Column Glossary",
+    "",
+    "```{r tab7_dt, echo=FALSE, message=FALSE, warning=FALSE}",
+    'make_reviewer_dt(',
+    '  report_ls[["glossary_tb"]],',
+    '  element_id_1L_chr    = "dt_glossary",',
+    '  tips_ls              = NULL,',
+    '  badge_cols_chr       = character(0),',
+    '  truncate_cols_chr    = character(0),',
+    '  page_len_1L_int      = 50L,',
+    '  export_prefix_1L_chr = paste0(pfx, "_glossary")',
+    ')',
+    "```",
+    "",
+    "## 8. Full Reference Dataset",
+    "",
+    "```{r tab8_dt, echo=FALSE, message=FALSE, warning=FALSE}",
+    "htmltools::tagList(",
+    '  make_tier_filter_bar_html("dt_full", report_ls[["tier_counts_ls"]], default_tier_1L_chr = def_t),',
+    '  make_reviewer_dt(',
+    '    report_ls[["full_tb"]],',
+    '    element_id_1L_chr    = "dt_full",',
+    '    tips_ls              = report_ls[["tips_ls"]],',
+    '    default_tier_1L_chr  = def_t,',
+    '    export_prefix_1L_chr = paste0(pfx, "_full_dataset")',
+    '  )',
+    ")",
+    "```",
+    tab9_chr,
+    ""
+  )
+}
+
 
 #' Build Row-Level Footnote Marker Strings
 #'
@@ -8046,6 +11858,52 @@ make_summary_of_extra_col <- function(vec, sep_1L = "; ") {
   vals <- vals[nzchar(vals) & !vals %in% c("NA", "\u2014", "-")]
   if (length(vals) == 0L) "\u2014" else paste(vals, collapse = sep_1L)
 }
+
+#' Make 4-tier record-set filter bar synced to a DataTables widget
+#' @param table_id_1L_chr `elementId` of the target `DT::datatable()`.
+#' @param tier_counts_ls Named list with integer counts `interv`, `primary`, `priority`, `all`.
+#' @param default_tier_1L_chr Initially active tier (`"interv"`, `"primary"`, `"priority"`, `"all"`).
+#' @param tier_col_name_1L_chr Hidden column containing space-separated tier tokens.
+#' @param bar_label_1L_chr Short label displayed left of the buttons.
+#' @return `htmltools::tags$div` tier switcher bar.
+#' @export
+make_tier_filter_bar_html <- function(table_id_1L_chr,
+                                      tier_counts_ls,
+                                      default_tier_1L_chr  = "interv",
+                                      tier_col_name_1L_chr = "Record_Tier_Key",
+                                      bar_label_1L_chr     = "Record set:") {
+  tiers_meta <- list(
+    list(key = "interv",   token = "T0_INTERVENTION", label = "1 per Intervention", count = tier_counts_ls[["interv"]]),
+    list(key = "primary",  token = "T1_PRIMARY",      label = "1 per Comparison",   count = tier_counts_ls[["primary"]]),
+    list(key = "priority", token = "T2_PRIORITY",     label = "Priority",           count = tier_counts_ls[["priority"]]),
+    list(key = "all",      token = "T3_ALL",          label = "All Records",        count = tier_counts_ls[["all"]])
+  )
+
+  btns <- lapply(tiers_meta, function(tm) {
+    is_act <- identical(default_tier_1L_chr, tm[["key"]])
+    cls    <- if (is_act) "vr-pill active" else "vr-pill"
+    oc <- sprintf(
+      "window.valApplyTierFilter(this, %s, %s, %s)",
+      as.character(jsonlite::toJSON(table_id_1L_chr,      auto_unbox = TRUE)),
+      as.character(jsonlite::toJSON(tm[["token"]],        auto_unbox = TRUE)),
+      as.character(jsonlite::toJSON(tier_col_name_1L_chr, auto_unbox = TRUE))
+    )
+    htmltools::tags[["button"]](
+      type = "button",
+      class = cls,
+      onclick = oc,
+      tm[["label"]],
+      if (!is.null(tm[["count"]])) htmltools::tags[["span"]](class = "vr-pill-count", as.character(tm[["count"]])) else NULL
+    )
+  })
+
+  htmltools::tags[["div"]](
+    class = "vr-filter-bar",
+    htmltools::tags[["span"]](class = "vr-filter-label", bar_label_1L_chr),
+    btns
+  )
+}
+
 
 #' Audit Unmatched Extended Cost and Outcome Candidates
 #'

@@ -836,6 +836,57 @@ add_intervention_descriptions_tb <- function(hq_tb, aus_ic_tb = NULL, intl_ic_tb
   hq_tb
 }
 
+#' Add optional snapshot triage annotations onto a reconciliation diff tibble
+#' @param diff_tb Reconciliation `diff_tb` tibble from `make_manuscript_reconciliation_ls()`.
+#' @param triage_tb Optional tibble requiring both `summary_row_idx` and `Study_ID`.
+#' @return A tibble (`diff_tb`) with `Triage_Bucket` and `Owner` columns added (or `NULL` if `diff_tb` is not a data frame).
+#' @export
+add_manuscript_triage_tb <- function(diff_tb, triage_tb = NULL) {
+  if (is.null(diff_tb) || !is.data.frame(diff_tb)) return(NULL)
+  if (nrow(diff_tb) == 0L) {
+    diff_tb[["Triage_Bucket"]] <- character(0L)
+    diff_tb[["Owner"]]         <- character(0L)
+    return(diff_tb)
+  }
+
+  if (is.null(triage_tb) || !is.data.frame(triage_tb) || nrow(triage_tb) == 0L) {
+    diff_tb[["Triage_Bucket"]] <- rep("Unreviewed / new diff", nrow(diff_tb))
+    diff_tb[["Owner"]]         <- rep("Pending review", nrow(diff_tb))
+    return(diff_tb)
+  }
+
+  required_keys_chr <- c("summary_row_idx", "Study_ID")
+  if (!all(required_keys_chr %in% names(triage_tb)) || !all(required_keys_chr %in% names(diff_tb))) {
+    warning(
+      "manuscript_triage_tb skipped: both `summary_row_idx` and `Study_ID` are required to prevent misattached notes.",
+      call. = FALSE
+    )
+    diff_tb[["Triage_Bucket"]] <- rep("Triage skipped (missing Study_ID key)", nrow(diff_tb))
+    diff_tb[["Owner"]]         <- rep("Pending review", nrow(diff_tb))
+    return(diff_tb)
+  }
+
+  triage_clean_tb <- triage_tb |>
+    dplyr::transmute(
+      summary_row_idx = as.integer(.data[["summary_row_idx"]]),
+      Study_ID        = as.character(.data[["Study_ID"]]),
+      Triage_Bucket   = if ("Triage_Bucket" %in% names(triage_tb)) as.character(.data[["Triage_Bucket"]]) else "Annotated",
+      Owner           = if ("Owner" %in% names(triage_tb)) as.character(.data[["Owner"]]) else "Pending review"
+    ) |>
+    dplyr::distinct(.data[["summary_row_idx"]], .data[["Study_ID"]], .keep_all = TRUE)
+
+  diff_tb |>
+    dplyr::mutate(
+      summary_row_idx = as.integer(.data[["summary_row_idx"]]),
+      Study_ID        = as.character(.data[["Study_ID"]])
+    ) |>
+    dplyr::left_join(triage_clean_tb, by = c("summary_row_idx", "Study_ID")) |>
+    dplyr::mutate(
+      Triage_Bucket = dplyr::coalesce(.data[["Triage_Bucket"]], "Unreviewed / new diff"),
+      Owner         = dplyr::coalesce(.data[["Owner"]], "Pending review")
+    )
+}
+
 #' Integrate Stakeholder Nominations Into the Integrated Menu Table
 #'
 #' Harmonizes Planning Framework categories between `base_menu_tb` and `nom_tb`
@@ -975,6 +1026,240 @@ add_nominations_to_menu_tb <- function(base_menu_tb, nom_tb, exclude_med_neuro_1
   combined_tb
 }
 
+#' Add automated CE verdict QA and plain-English reviewer explanations (fully parameterised)
+#' @param tb Cohort tibble containing result text, parsed numeric, CI, and probability fields.
+#' @param gt_high_not_ce_1L_lgl Logical; when `TRUE`, scores point estimates above `t_high_1L`
+#'   as `Not CE` regardless of CI/probability (Table D Note 1).
+#' @param t_low_1L Lower WTP threshold (default `64000`).
+#' @param t_high_1L Upper WTP threshold (default `96000`).
+#' @param prob_cut_1L Minimum CE probability threshold (default `0.60`).
+#' @param currency_sym_1L_chr Currency prefix used in plain-English explanations (default `"A$"`).
+#' @param roi_judgement_lbl_1L_chr Verdict string assigned to ROI/BCR > 1 without CI/probability.
+#' @return `tb` with `CE_Algo_Fixed`, `CE_Why_Flagged`, `CE_Review_Status`, `Range_In_CI_lgl`, `Prob_Missed_lgl`.
+#' @export
+add_official_ce_qa_tb <- function(tb,
+                                  gt_high_not_ce_1L_lgl    = FALSE,
+                                  t_low_1L                 = 64000,
+                                  t_high_1L                = 96000,
+                                  prob_cut_1L              = 0.60,
+                                  currency_sym_1L_chr      = paste0("A", intToUtf8(36L)),
+                                  roi_judgement_lbl_1L_chr = "ROI > 1 (Judgement call)") {
+  if (nrow(tb) == 0L) {
+    return(dplyr::mutate(
+      tb,
+      CE_Algo_Fixed    = character(0L),
+      CE_Why_Flagged   = character(0L),
+      CE_Review_Status = character(0L),
+      Range_In_CI_lgl  = logical(0L),
+      Prob_Missed_lgl  = logical(0L)
+    ))
+  }
+
+  txt_raw  <- dplyr::coalesce(get_safe_col_chr(tb, "Final_Result_Text"), "")
+  txt_low  <- tolower(txt_raw)
+  stat_u   <- toupper(trimws(dplyr::coalesce(get_safe_col_chr(tb, "Statistic_Type"), "")))
+  out_u    <- toupper(trimws(dplyr::coalesce(get_safe_col_chr(tb, "Outcome_Measure"), "")))
+  ce_stat  <- tolower(trimws(dplyr::coalesce(get_safe_col_chr(tb, "Cost_Effectiveness_Status"), "")))
+  ce_val   <- get_safe_col_num(tb, "Cost_Effectiveness_Value")
+  ce_lo    <- get_safe_col_num(tb, "CE_CI_Lower")
+  ce_hi    <- get_safe_col_num(tb, "CE_CI_Upper")
+  prob_raw <- get_safe_col_num(tb, "CE_Probability")
+  prob_ce  <- dplyr::if_else(!is.na(prob_raw) & prob_raw > 1, prob_raw / 100, prob_raw)
+  prob_wtp <- get_safe_col_num(tb, "CE_Prob_WTP")
+  sw_col   <- if ("SW_Quadrant" %in% names(tb)) dplyr::coalesce(as.logical(tb[["SW_Quadrant"]]), FALSE) else rep(FALSE, nrow(tb))
+  rev_v    <- trimws(get_safe_col_chr(tb, "CE_Code_Reviewer"))
+
+  has_ci           <- !is.na(ce_lo) & !is.na(ce_hi)
+  has_prob         <- !is.na(prob_ce)
+  gt_high_flag_lgl <- rep(isTRUE(gt_high_not_ce_1L_lgl), nrow(tb))
+
+  p_low_ge  <- has_prob & prob_ce >= prob_cut_1L & (is.na(prob_wtp) | prob_wtp <= t_low_1L)
+  p_low_lt  <- has_prob & prob_ce <  prob_cut_1L & (is.na(prob_wtp) | prob_wtp >= t_low_1L)
+  p_mid_ge  <- has_prob & prob_ce >= prob_cut_1L & (is.na(prob_wtp) | prob_wtp <= t_high_1L)
+  p_mid_lt  <- has_prob & prob_ce <  prob_cut_1L & (is.na(prob_wtp) | prob_wtp >= t_high_1L)
+  p_high_ge <- has_prob & prob_ce >= prob_cut_1L & (is.na(prob_wtp) | prob_wtp <= t_high_1L)
+  p_high_lt <- has_prob & prob_ce <  prob_cut_1L & (is.na(prob_wtp) | prob_wtp >= t_high_1L)
+
+  is_sw <- sw_col | grepl("saving\\s+per\\s+(qaly|daly)\\s+loss|per\\s+(qaly|daly)\\s+loss|south[- ]?west|less\\s+costly.*less\\s+effective", txt_low)
+  is_nat_text <- grepl(
+    "point\\s+improved|per\\s+case|responder|perceived\\s+recovery|day\\s+worked|\\bcwly\\b|symptom|remission|episode|avoided|prevented|hospital[- ]?free|relapse|abstinen",
+    txt_low
+  )
+  is_util_col <- out_u %in% c("QALY", "QALYS", "DALY", "DALYS", "HALY", "HALYS", "HLY", "HLYS", "QALE")
+  is_util_txt <- grepl("\\bqalys?\\b|\\bdalys?\\b", txt_low) & !is_nat_text
+  is_util     <- is_util_col | is_util_txt
+
+  is_dom_pos <- (ce_stat == "dominant" | (grepl("\\bdominant\\b|cost[- ]?saving", txt_low) &
+                                            !grepl("not\\s+cost[- ]?saving|\\bdominated\\b|saving\\s+per\\s+(qaly|daly)\\s+loss", txt_low))) & !is_sw
+  is_dom_neg <- (ce_stat == "dominated" | grepl("\\bdominated\\b", txt_low)) & !is_sw
+
+  is_not_rep <- !(is_dom_pos | is_dom_neg | is_sw) & grepl("not\\s+reported", txt_low) & is.na(ce_val)
+  is_nb      <- stat_u %in% c("INMB", "NMB") | grepl("\\binmb\\b|\\bnmb\\b|net\\s+(monetary\\s+)?benefit", txt_low)
+  is_ratio   <- stat_u %in% c("ROI", "BCR")  | grepl("\\broi\\b|\\bbcr\\b|return\\s+on\\s+investment|benefit[- ]?cost\\s+ratio", txt_low)
+  roi_val    <- dplyr::if_else(is_ratio & grepl("%", txt_raw) & !is.na(ce_val) & ce_val > 10, ce_val / 100, ce_val)
+
+  range_in_ci_lgl <- has_ci &
+    grepl("\\bto\\b|\\u2013|\\u2014", txt_low) &
+    !grepl("95%|\\bci\\b|\\bcri?\\b|cred|confidence|uncertainty", txt_low)
+  prob_missed_lgl <- !has_prob &
+    grepl("probab|chance", txt_low) &
+    !grepl(
+      "probabilit(y|ies)\\s*(is|was|were|:)?\\s*(not\\s+reported|nr\\b|unavailable|unknown)|no\\s+probabilit|probabilit(y|ies)\\s+of\\s+(remission|relapse|recovery|response|hospital|suicide|death|dropout)",
+      txt_low
+    )
+
+  off_chr <- dplyr::case_when(
+    is_not_rep ~ NA_character_,
+    is_nb & !is.na(ce_val) & ce_val > 0 & has_ci & ce_lo > 0 ~ "CE",
+    is_nb & !is.na(ce_val) & ce_val < 0 & has_ci & ce_hi < 0 ~ "Not CE",
+    is_nb & !is.na(ce_val) & has_ci & ce_lo <= 0 & ce_hi >= 0 ~ "Uncertain",
+    is_nb ~ "Uncertain",
+    is_ratio & !is.na(roi_val) & roi_val > 1 & !has_ci & !has_prob ~ roi_judgement_lbl_1L_chr,
+    is_ratio & !is.na(roi_val) & roi_val < 1 & !has_ci & !has_prob ~ "Not CE",
+    is_ratio ~ "Uncertain",
+    !is_util & is_dom_pos ~ "CE",
+    !is_util & is_dom_neg ~ "Not CE",
+    !is_util ~ "Uncertain",
+    is_dom_neg ~ "Not CE",
+    is_sw & !is.na(ce_val) & abs(ce_val) > t_low_1L ~ "CE",
+    is_sw & !is.na(ce_val) & abs(ce_val) < t_low_1L ~ "Not CE",
+    is_sw & !is.na(ce_val) & abs(ce_val) == t_low_1L ~ "Uncertain",
+    !is_dom_pos & !is.na(ce_val) & ce_val < 0 ~ "Uncertain",
+    is_dom_pos | (!is.na(ce_val) & ce_val < t_low_1L) ~ dplyr::case_when(
+      p_low_ge ~ "CE",
+      p_low_lt ~ "Uncertain",
+      has_ci & ce_hi < t_low_1L ~ "CE",
+      has_ci & ce_hi >= t_low_1L & ce_hi <= t_high_1L ~ "Marginally CE",
+      has_ci & ce_hi > t_high_1L ~ "Uncertain",
+      TRUE ~ "Uncertain"
+    ),
+    !is.na(ce_val) & ce_val >= t_low_1L & ce_val <= t_high_1L ~ dplyr::case_when(
+      p_mid_ge ~ "Marginally CE",
+      p_mid_lt ~ "Uncertain",
+      has_ci & ce_hi <= t_high_1L ~ "Marginally CE",
+      has_ci & ce_hi > t_high_1L ~ "Uncertain",
+      TRUE ~ "Uncertain"
+    ),
+    !is.na(ce_val) & ce_val > t_high_1L ~ dplyr::case_when(
+      gt_high_flag_lgl ~ "Not CE",
+      p_high_lt ~ "Not CE",
+      p_high_ge ~ "Uncertain",
+      has_ci & ce_lo > t_high_1L ~ "Not CE",
+      !has_ci & !p_high_ge & !p_high_lt ~ "Not CE",
+      TRUE ~ "Uncertain"
+    ),
+    TRUE ~ NA_character_
+  )
+
+  low_lbl_1L  <- paste0(currency_sym_1L_chr, transform_fmt_amt_chr(t_low_1L))
+  high_lbl_1L <- paste0(currency_sym_1L_chr, transform_fmt_amt_chr(t_high_1L))
+  zero_lbl_1L <- paste0(currency_sym_1L_chr, "0")
+
+  ci_txt   <- ifelse(has_ci, paste0("95% CI [", currency_sym_1L_chr, transform_fmt_amt_chr(ce_lo), " to ", currency_sym_1L_chr, transform_fmt_amt_chr(ce_hi), "]"), "")
+  prob_txt <- ifelse(has_prob, paste0("CE probability ", round(100 * prob_ce), "%", ifelse(!is.na(prob_wtp), paste0(" at ", currency_sym_1L_chr, transform_fmt_amt_chr(prob_wtp)), "")), "")
+  ev_txt   <- dplyr::case_when(
+    nzchar(prob_txt) & nzchar(ci_txt) ~ paste0(prob_txt, "; ", ci_txt),
+    nzchar(prob_txt)                  ~ prob_txt,
+    nzchar(ci_txt)                    ~ ci_txt,
+    TRUE                              ~ "no 95% CI or CE probability extracted"
+  )
+
+  allow_chr <- dplyr::case_when(
+    is_not_rep ~ NA_character_,
+    is_nb & !is.na(ce_val) & ce_val > 0 & !has_ci & !has_prob ~ "CE; Uncertain",
+    is_nb & !is.na(ce_val) & ce_val < 0 & !has_ci & !has_prob ~ "Not CE; Uncertain",
+    is_util & (is_dom_pos | (!is.na(ce_val) & ce_val < t_low_1L)) & !has_ci & !has_prob ~ "CE; Uncertain",
+    is_util & !is.na(ce_val) & ce_val >= t_low_1L & ce_val <= t_high_1L & !has_ci & !has_prob ~ "Marginally CE; Uncertain",
+    TRUE ~ NA_character_
+  )
+  in_allow <- if (length(rev_v) == 0L || length(allow_chr) == 0L) {
+    logical(0L)
+  } else {
+    as.logical(mapply(function(r, a) {
+      if (is.na(r) || is.na(a)) return(FALSE)
+      r %in% trimws(strsplit(a, ";", fixed = TRUE)[[1L]])
+    }, rev_v, allow_chr, USE.NAMES = FALSE))
+  }
+
+  status_chr <- dplyr::case_when(
+    is.na(rev_v) | !nzchar(rev_v) | is_not_rep | is.na(off_chr) ~ "Not scored (missing / not reported)",
+    is_ratio & off_chr == roi_judgement_lbl_1L_chr ~ "ROI > 1 (judgement call)",
+    !is_util & is_nat_text & off_chr == "Uncertain" ~ "Natural-unit result (judgement call)",
+    !is_util & !is_nat_text & off_chr == "Uncertain" ~ "Action: Confirm outcome unit",
+    is_util & !is_dom_pos & !is_dom_neg & !is_sw & !is.na(ce_val) & ce_val < 0 ~ "Action: Check negative ICER sign",
+    rev_v == off_chr ~ "Agreed",
+    in_allow ~ "Verify in paper (no CI extracted)",
+    TRUE ~ "Action: Check disagreement"
+  )
+
+  why_base <- dplyr::case_when(
+    is_not_rep ~ "Result entered as 'Not reported' or has no numeric value.",
+    is.na(off_chr) ~ "Insufficient numeric details extracted to apply automated CE rules.",
+    status_chr == "Agreed" ~ paste0("Reviewer and rules agree (", off_chr, "; ", ev_txt, ")."),
+    is_nb & !is.na(ce_val) & !has_ci & !has_prob ~ paste0(
+      "Net benefit is ",
+      dplyr::case_when(ce_val > 0 ~ "positive", ce_val < 0 ~ "negative", TRUE ~ "zero"),
+      " with no 95% CI extracted (rules default to Uncertain). Confirm in paper whether the CI crosses ", zero_lbl_1L, "."
+    ),
+    is_nb ~ paste0("Net benefit with ", ev_txt, " -> rules assign ", off_chr, "."),
+    is_ratio & off_chr == roi_judgement_lbl_1L_chr ~
+      "ROI / BCR > 1 with no uncertainty interval — protocol asks reviewers to read the paper and make a judgement call.",
+    is_ratio ~ paste0("ROI / BCR (", transform_fmt_amt_chr(roi_val), ") with ", ev_txt, " -> rules assign ", off_chr, "."),
+    !is_util & is_nat_text ~ "Clinical / natural-unit outcome (not QALY/DALY) and not Dominant/Dominated — protocol marks Uncertain pending reviewer judgement.",
+    !is_util & !is_nat_text ~ "Outcome unit (e.g., QALY vs. clinical scale) was not detected in this row — confirm what unit the ICER uses.",
+    is_util & !is_dom_pos & !is_dom_neg & !is_sw & !is.na(ce_val) & ce_val < 0 ~
+      "Negative ICER without 'Dominant' or 'saving per QALY loss' wording — confirm in paper whether it is cost-saving (better) or dominated (worse).",
+    is_sw ~ paste0("Less costly & less effective (south-west quadrant): saving per QALY lost (", currency_sym_1L_chr, transform_fmt_amt_chr(abs(ce_val)), ") compared against ", low_lbl_1L, " -> ", off_chr, "."),
+    is_dom_neg ~ "Dominated (higher cost, worse outcomes) -> rules assign Not CE.",
+    is_dom_pos & !has_ci & !has_prob ~ "Dominant / cost-saving, but no 95% CI or probability was extracted (rules default to Uncertain). Confirm uncertainty in paper.",
+    is_dom_pos ~ paste0("Dominant / cost-saving with ", ev_txt, " -> rules assign ", off_chr, "."),
+    !is.na(ce_val) & ce_val < t_low_1L & !has_ci & !has_prob ~
+      paste0("Point estimate (", currency_sym_1L_chr, transform_fmt_amt_chr(ce_val), ") is below ", low_lbl_1L, ", but no 95% CI or probability was extracted (rules default to Uncertain). Confirm uncertainty in paper."),
+    !is.na(ce_val) & ce_val < t_low_1L ~
+      paste0("Point estimate (", currency_sym_1L_chr, transform_fmt_amt_chr(ce_val), ") is below ", low_lbl_1L, " with ", ev_txt, " -> rules assign ", off_chr, "."),
+    !is.na(ce_val) & ce_val >= t_low_1L & ce_val <= t_high_1L & !has_ci & !has_prob ~
+      paste0("Point estimate (", currency_sym_1L_chr, transform_fmt_amt_chr(ce_val), ") is between ", low_lbl_1L, " and ", high_lbl_1L, ", with no 95% CI/probability extracted -> rules default to Uncertain."),
+    !is.na(ce_val) & ce_val >= t_low_1L & ce_val <= t_high_1L ~
+      paste0("Point estimate (", currency_sym_1L_chr, transform_fmt_amt_chr(ce_val), ") is between ", low_lbl_1L, " and ", high_lbl_1L, " with ", ev_txt, " -> rules assign ", off_chr, "."),
+    !is.na(ce_val) & ce_val > t_high_1L & gt_high_flag_lgl ~
+      paste0("Point estimate (", currency_sym_1L_chr, transform_fmt_amt_chr(ce_val), ") exceeds ", high_lbl_1L, "/QALY -> rules assign Not CE under the upper-threshold rule."),
+    !is.na(ce_val) & ce_val > t_high_1L ~
+      paste0("Point estimate (", currency_sym_1L_chr, transform_fmt_amt_chr(ce_val), ") exceeds ", high_lbl_1L, "/QALY with ", ev_txt, " -> rules assign ", off_chr, "."),
+    TRUE ~ paste0("Rules assign ", off_chr, " (", ev_txt, ").")
+  )
+
+  warn_add <- paste0(
+    ifelse(range_in_ci_lgl, " [Check: a range ('X to Y') was read as a 95% CI — confirm in paper.]", ""),
+    ifelse(prob_missed_lgl, " [Check: summary text mentions a probability that was not picked up automatically.]", "")
+  )
+
+  dplyr::mutate(
+    tb,
+    CE_Algo_Fixed    = off_chr,
+    CE_Why_Flagged   = paste0(why_base, warn_add),
+    CE_Review_Status = status_chr,
+    Range_In_CI_lgl  = range_in_ci_lgl,
+    Prob_Missed_lgl  = prob_missed_lgl
+  )
+}
+
+#' Helper: conditionally append named priority-subset column when configured
+#' @param out_tb Formatted output tibble.
+#' @param src_tb Matching source tibble containing `In_Prio_Subset_Lbl`.
+#' @param prio_subset_lbl_1L_chr Optional display column name (`NULL` omits the column).
+#' @return Tibble with optional column appended before `Record_Tier_Key` (if present).
+#' @keywords internal
+add_optional_prio_col_tb <- function(out_tb, src_tb, prio_subset_lbl_1L_chr = NULL) {
+  if (is.null(prio_subset_lbl_1L_chr) || !nzchar(trimws(prio_subset_lbl_1L_chr))) return(out_tb)
+  if (!("In_Prio_Subset_Lbl" %in% names(src_tb)) || all(is.na(src_tb[["In_Prio_Subset_Lbl"]]))) return(out_tb)
+  out_tb[[prio_subset_lbl_1L_chr]] <- src_tb[["In_Prio_Subset_Lbl"]]
+  if ("Record_Tier_Key" %in% names(out_tb)) {
+    cols_ord <- c(setdiff(names(out_tb), "Record_Tier_Key"), "Record_Tier_Key")
+    out_tb <- dplyr::select(out_tb, dplyr::all_of(cols_ord))
+  }
+  out_tb
+}
+
 #' Prepend a Prefix String Unless Already Present
 #'
 #' @param extracted_chr Scalar character string to prefix.
@@ -997,6 +1282,237 @@ add_prefix_text <- function(extracted_chr, prefix_chr) {
   }
 
   stringr::str_squish(paste(prefix_chr, extracted_chr))
+}
+
+#' Add 4-tier record-set flags, configurable scope exclusions, and dropped-result counts
+#' @param tb Cohort tibble (typically `tagged_tb` from `make_ee_type_filter_ls()`).
+#' @param persp_priority_chr Perspective priority permutation (default `c("Societal", "Healthcare", "Payer")`).
+#' @param exclude_arm_fn Optional predicate function taking an intervention character vector and returning
+#'   a logical vector (`TRUE` = exclude from analytical tiers; default `calculate_med_only_arm_lgl`; pass `NULL` to disable).
+#' @param exclude_reason_1L_chr Plain-English audit label for rows excluded by `exclude_arm_fn`.
+#' @return `tb` augmented with `Is_Excluded_Interv_lgl`, `In_Interv_1perInt_lgl`,
+#'   `In_Primary_1perComp_lgl`, `In_Priority_Set_lgl`, `N_Dropped_Tier0_int`,
+#'   `N_Dropped_Tier1_int`, `N_Dropped_Tier2_int`, `Drop_Reason_Tier0`,
+#'   `Interv_View_Lbl`, `Primary_View_Lbl`, `Priority_View_Lbl`, and `Record_Tier_Key`.
+#' @export
+add_record_tier_flags_tb <- function(tb,
+                                     persp_priority_chr    = c("Societal", "Healthcare", "Payer"),
+                                     exclude_arm_fn        = calculate_med_only_arm_lgl,
+                                     exclude_reason_1L_chr = "Excluded: medication-only intervention (out of scope)") {
+  pid_chr   <- as.character(tb[["Paper_id"]])
+  iv_raw    <- get_safe_col_chr(tb, "Final_Intervention")
+  cp_raw    <- get_safe_col_chr(tb, "Final_Comparator")
+  iv_key    <- tolower(stringr::str_squish(dplyr::coalesce(iv_raw, "<NA>")))
+  cp_key    <- tolower(stringr::str_squish(dplyr::coalesce(cp_raw, "<NA>")))
+  iv_base   <- transform_arm_base_chr(iv_raw)
+  cp_base   <- transform_arm_base_chr(cp_raw)
+
+  hor_raw   <- get_safe_col_chr(tb, "Time_Horizon")
+  hor_key   <- transform_horizon_safe_chr(hor_raw)
+  persp_raw <- tolower(stringr::str_squish(dplyr::coalesce(get_safe_col_chr(tb, "Perspective"), "")))
+  out_raw   <- toupper(stringr::str_squish(dplyr::coalesce(get_safe_col_chr(tb, "Outcome_Measure"), "")))
+  out_clean <- ifelse(out_raw %in% c("", "NA", "NOT STATED", "—"), "", out_raw)
+  stat_u    <- toupper(stringr::str_squish(dplyr::coalesce(get_safe_col_chr(tb, "Statistic_Type"), "")))
+  ee_det    <- dplyr::coalesce(get_safe_col_chr(tb, "EE_Type_Detail"), "")
+  ce_stat   <- tolower(stringr::str_squish(dplyr::coalesce(get_safe_col_chr(tb, "Cost_Effectiveness_Status"), "")))
+  txt_low   <- tolower(dplyr::coalesce(get_safe_col_chr(tb, "Final_Result_Text"), ""))
+  ce_val    <- get_safe_col_num(tb, "Cost_Effectiveness_Value")
+  inh_cua   <- if (".inherited_cua" %in% names(tb)) dplyr::coalesce(as.logical(tb[[".inherited_cua"]]), FALSE) else rep(FALSE, nrow(tb))
+
+  is_excl_iv <- if (is.function(exclude_arm_fn)) dplyr::coalesce(as.logical(exclude_arm_fn(iv_raw)), FALSE) else rep(FALSE, nrow(tb))
+  is_med_cp  <- if (is.function(exclude_arm_fn)) dplyr::coalesce(as.logical(exclude_arm_fn(cp_raw)), FALSE) else calculate_med_only_arm_lgl(cp_raw)
+
+  is_dom_pos <- (ce_stat == "dominant" | (grepl("\\bdominant\\b|cost[- ]?saving", txt_low) &
+                                            !grepl("not\\s+cost[- ]?saving|\\bdominated\\b", txt_low)))
+  is_dom_neg <- (ce_stat == "dominated" | grepl("\\bdominated\\b", txt_low))
+  is_sw      <- grepl("saving\\s+per\\s+(qaly|daly)\\s+loss|per\\s+(qaly|daly)\\s+loss|south[- ]?west|less\\s+costly.*less\\s+effective", txt_low)
+  is_dom_any <- is_dom_pos | is_dom_neg | is_sw
+
+  is_inmb     <- stat_u %in% c("INMB", "NMB") | ee_det == "NB" | grepl("\\binmb\\b|\\bnmb\\b|net\\s+(monetary\\s+)?benefit", txt_low)
+  is_roi      <- stat_u == "ROI" | grepl("\\broi\\b|return\\s+on\\s+investment", txt_low)
+  is_cba_st   <- stat_u %in% c("BCR", "CBA") | ee_det == "CBA_Ratio" | grepl("\\bbcr\\b|benefit[- ]?cost\\s+ratio", txt_low)
+
+  is_not_rep  <- !is_dom_any & !is_inmb & !is_roi & !is_cba_st & (
+    ee_det == "Not_Reported" | (grepl("not\\s+reported", txt_low) & is.na(ce_val))
+  )
+  is_inmb_cba <- !is_not_rep & (is_inmb | is_roi | is_cba_st)
+  is_icer     <- !is_not_rep & !is_inmb_cba & (
+    stat_u == "ICER" |
+      is_dom_any |
+      ee_det %in% c("CUA", "CEA", "ICER_Unk") |
+      grepl("\\bicer\\b|per\\s+(qaly|daly)", txt_low)
+  )
+
+  is_nat_txt <- grepl(
+    "point\\s+improved|per\\s+case|responder|perceived\\s+recovery|day\\s+worked|\\bcwly\\b|symptom|remission|episode|avoided|prevented|hospital[- ]?free|relapse|abstinen",
+    txt_low
+  )
+  is_util_row <- out_clean %in% c("QALY", "QALYS", "DALY", "DALYS", "HALY", "HALYS", "HLY", "HLYS", "QALE") |
+    (grepl("\\bqalys?\\b|\\bdalys?\\b", txt_low) & !is_nat_txt)
+
+  ee_class <- dplyr::case_when(
+    is_not_rep                                                             ~ "NOT_REPORTED",
+    !is_inmb_cba & (ee_det == "CUA" | is_util_row | (is_dom_any & inh_cua)) ~ "CUA",
+    is_inmb | (is_cba_st & !is_roi)                                        ~ "CBA",
+    is_roi                                                                 ~ "ROI",
+    !is_inmb_cba & (ee_det == "CEA" | is_nat_txt)                          ~ "CEA",
+    is_icer                                                                ~ "ICER_UNK",
+    TRUE                                                                   ~ "OTHER"
+  )
+  ee_rank        <- match(ee_class, c("CUA", "CBA", "ROI", "CEA", "ICER_UNK", "OTHER", "NOT_REPORTED"), nomatch = 6L)
+  hor_yrs        <- calculate_horizon_yrs_dbl(hor_raw)
+  persp_rank     <- calculate_persp_rank_int(persp_raw, persp_priority_chr = persp_priority_chr)
+  persp_sub_rank <- dplyr::case_when(
+    grepl("partial", persp_raw)          ~ 3L,
+    grepl("assumed|provider", persp_raw) ~ 2L,
+    TRUE                                 ~ 1L
+  )
+
+  out_rank <- dplyr::case_when(
+    out_clean %in% c("QALY", "QALYS") | (grepl("\\bqalys?\\b", txt_low) & !is_nat_txt) ~ 1L,
+    out_clean %in% c("DALY", "DALYS") | (grepl("\\bdalys?\\b", txt_low) & !is_nat_txt) ~ 2L,
+    nzchar(out_clean)                                                                  ~ 3L,
+    TRUE                                                                               ~ 4L
+  )
+
+  is_tau_cp <- grepl(
+    "^(tau(-o)?|uc|sau|cau|usual\\s+care|standard\\s+care|treatment\\s+as\\s+usual|care\\s+as\\s+usual|routine\\s+(care|case[- ]?finding|practice)|service\\s+as\\s+usual)\\z",
+    cp_base,
+    perl = TRUE
+  )
+  is_notx_cp <- grepl(
+    "^(wlc|wl|wait[- ]?list(\\s+control)?|waiting\\s+list(\\s+control)?|no\\s+.*|do\\s+nothing|placebo|minimal\\s+.*|attention\\s+control|ac|he|health\\s+education|forum|activity\\s+group|unsupported\\s+digital\\s+control|supported\\s+digital\\s+control)\\z",
+    cp_base,
+    perl = TRUE
+  )
+  is_combo_cp <- grepl("\\+|\\band\\b|\\bplus\\b|\\bcombined\\b", cp_base)
+
+  study_ivs_ls <- split(iv_base, pid_chr)
+  cp_is_active_lgl <- mapply(function(pid, cb) {
+    nzchar(cb) && cb %in% study_ivs_ls[[pid]]
+  }, pid_chr, cp_base, USE.NAMES = FALSE)
+  cp_is_h2h_lgl <- cp_is_active_lgl & !is_tau_cp
+
+  comp_rank <- dplyr::case_when(
+    is_tau_cp                                 ~ 1L,
+    !cp_is_h2h_lgl & is_notx_cp               ~ 2L,
+    !cp_is_h2h_lgl & !is_combo_cp & is_med_cp ~ 3L,
+    !cp_is_h2h_lgl & !is_combo_cp             ~ 4L,
+    !cp_is_h2h_lgl & is_combo_cp              ~ 5L,
+    cp_is_h2h_lgl  & !is_combo_cp             ~ 6L,
+    TRUE                                      ~ 7L
+  )
+
+  prio_key <- paste(pid_chr, iv_key, cp_key, hor_key, persp_raw, sep = "||")
+  comp_key <- paste(pid_chr, iv_key, cp_key, sep = "||")
+  intv_key <- paste(pid_chr, iv_key, sep = "||")
+
+  tmp_tb <- dplyr::tibble(
+    .row_ord        = seq_len(nrow(tb)),
+    .prio_key       = prio_key,
+    .comp_key       = comp_key,
+    .intv_key       = intv_key,
+    .cp_key         = cp_key,
+    .out_clean      = out_clean,
+    .is_excl_iv     = is_excl_iv,
+    .is_icer        = is_icer,
+    .is_nb_cba      = is_inmb_cba,
+    .is_not_rep     = is_not_rep,
+    .is_combo_cp    = is_combo_cp,
+    .cp_is_h2h      = cp_is_h2h_lgl,
+    .comp_rank      = comp_rank,
+    .hor_yrs        = hor_yrs,
+    .persp_rank     = persp_rank,
+    .persp_sub_rank = persp_sub_rank,
+    .ee_rank        = ee_rank,
+    .out_rank       = out_rank
+  ) |>
+    dplyr::group_by(.data[[".prio_key"]]) |>
+    dplyr::mutate(
+      .has_any_icer = any(.data[[".is_icer"]] & !.data[[".is_excl_iv"]]),
+      .same_out_icer = vapply(seq_len(dplyr::n()), function(j) {
+        if (!.data[[".is_nb_cba"]][j]) return(FALSE)
+        oc <- .data[[".out_clean"]][j]
+        if (!nzchar(oc)) return(.data[[".has_any_icer"]][j])
+        any(.data[[".is_icer"]] & !.data[[".is_excl_iv"]] & (.data[[".out_clean"]] == oc | !nzchar(.data[[".out_clean"]])))
+      }, logical(1L)),
+      In_Priority_Set_lgl = !.data[[".is_excl_iv"]] & !(.data[[".is_nb_cba"]] & .data[[".same_out_icer"]]),
+      N_Dropped_Tier2_int = as.integer(sum(!.data[["In_Priority_Set_lgl"]]))
+    ) |>
+    dplyr::ungroup() |>
+    dplyr::group_by(.data[[".comp_key"]]) |>
+    dplyr::arrange(
+      .data[[".is_excl_iv"]],
+      .data[[".is_not_rep"]],
+      dplyr::desc(.data[[".hor_yrs"]]),
+      .data[[".persp_rank"]],
+      .data[[".persp_sub_rank"]],
+      .data[[".ee_rank"]],
+      .data[[".out_rank"]],
+      dplyr::desc(.data[[".is_icer"]]),
+      .data[[".row_ord"]],
+      .by_group = TRUE
+    ) |>
+    dplyr::mutate(
+      In_Primary_1perComp_lgl = !.data[[".is_excl_iv"]] & dplyr::row_number() == 1L,
+      N_Dropped_Tier1_int     = as.integer(dplyr::n() - sum(.data[["In_Primary_1perComp_lgl"]]))
+    ) |>
+    dplyr::ungroup() |>
+    dplyr::group_by(.data[[".intv_key"]]) |>
+    dplyr::arrange(
+      .data[[".is_excl_iv"]],
+      .data[[".is_not_rep"]],
+      .data[[".comp_rank"]],
+      dplyr::desc(.data[[".hor_yrs"]]),
+      .data[[".persp_rank"]],
+      .data[[".persp_sub_rank"]],
+      .data[[".ee_rank"]],
+      .data[[".out_rank"]],
+      dplyr::desc(.data[[".is_icer"]]),
+      .data[[".row_ord"]],
+      .by_group = TRUE
+    ) |>
+    dplyr::mutate(
+      In_Interv_1perInt_lgl = !.data[[".is_excl_iv"]] & dplyr::row_number() == 1L,
+      N_Dropped_Tier0_int   = as.integer(dplyr::n() - sum(.data[["In_Interv_1perInt_lgl"]])),
+      .kept_cp_key          = dplyr::first(.data[[".cp_key"]]),
+      .kept_comp_rank       = dplyr::first(.data[[".comp_rank"]]),
+      Drop_Reason_Tier0     = dplyr::case_when(
+        .data[[".is_excl_iv"]]                                                   ~ exclude_reason_1L_chr,
+        .data[["In_Interv_1perInt_lgl"]] & .data[[".cp_is_h2h"]]                 ~ "Kept (head-to-head comparator only)",
+        .data[["In_Interv_1perInt_lgl"]]                                         ~ "Kept",
+        .data[[".cp_key"]] == .data[[".kept_cp_key"]]                            ~ "Dropped: alternate horizon/perspective/metric (same comparator)",
+        .data[[".cp_is_h2h"]]                                                    ~ "Dropped: active head-to-head comparator",
+        .data[[".kept_comp_rank"]] == 1L & .data[[".comp_rank"]] > 1L            ~ "Dropped: secondary to TAU / Standard care",
+        .data[[".kept_comp_rank"]] == 2L & .data[[".comp_rank"]] > 2L            ~ "Dropped: secondary to Waitlist / No treatment",
+        .data[[".is_combo_cp"]]                                                  ~ "Dropped: more complex combination comparator",
+        .data[[".kept_comp_rank"]] == 3L & .data[[".comp_rank"]] == 4L           ~ "Dropped: psychotherapy comparator vs. pharmacotherapy",
+        TRUE                                                                     ~ "Dropped: secondary comparator (tier hierarchy)"
+      )
+    ) |>
+    dplyr::ungroup() |>
+    dplyr::arrange(.data[[".row_ord"]])
+
+  dplyr::mutate(
+    tb,
+    Is_Excluded_Interv_lgl  = tmp_tb[[".is_excl_iv"]],
+    In_Interv_1perInt_lgl   = tmp_tb[["In_Interv_1perInt_lgl"]],
+    In_Primary_1perComp_lgl = tmp_tb[["In_Primary_1perComp_lgl"]],
+    In_Priority_Set_lgl     = tmp_tb[["In_Priority_Set_lgl"]],
+    N_Dropped_Tier0_int     = tmp_tb[["N_Dropped_Tier0_int"]],
+    N_Dropped_Tier1_int     = tmp_tb[["N_Dropped_Tier1_int"]],
+    N_Dropped_Tier2_int     = tmp_tb[["N_Dropped_Tier2_int"]],
+    Drop_Reason_Tier0       = tmp_tb[["Drop_Reason_Tier0"]],
+    Interv_View_Lbl         = ifelse(tmp_tb[["In_Interv_1perInt_lgl"]],   "Yes", "No"),
+    Primary_View_Lbl        = ifelse(tmp_tb[["In_Primary_1perComp_lgl"]], "Yes", "No"),
+    Priority_View_Lbl       = ifelse(tmp_tb[["In_Priority_Set_lgl"]],     "Yes", "No"),
+    Record_Tier_Key         = trimws(paste(
+      ifelse(tmp_tb[["In_Interv_1perInt_lgl"]],   "T0_INTERVENTION", ""),
+      ifelse(tmp_tb[["In_Primary_1perComp_lgl"]], "T1_PRIMARY",      ""),
+      ifelse(tmp_tb[["In_Priority_Set_lgl"]],     "T2_PRIORITY",     ""),
+      "T3_ALL"
+    ))
+  )
 }
 
 #' Attach Study Classification Metadata Using Intervention Token Similarity

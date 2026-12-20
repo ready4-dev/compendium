@@ -1,3 +1,13 @@
+#' Transform arm label to canonical matching base (strips parenthetical notes)
+#' @param x Character vector of intervention or comparator names.
+#' @return Lowercase squished character vector.
+#' @export
+transform_arm_base_chr <- function(x) {
+  z <- tolower(stringr::str_squish(dplyr::coalesce(as.character(x), "")))
+  z <- gsub("\\s*\\([^)]*\\)", "", z)
+  stringr::str_squish(z)
+}
+
 #' Classify Australian Intervention Descriptions Into Standardized Categories
 #'
 #' Maps Australian free-text intervention descriptions, Planning Framework
@@ -30,6 +40,52 @@ transform_aus_inter_descriptions <- function(final_inter_chr, pf_cat_chr, spt_co
   )
 
   transform_to_normalized_inter_desc_code(raw_code)
+}
+
+#' Transform raw cost-effectiveness text tokens into the 4 manuscript buckets
+#' @description Maps free-text CE labels from a summary sheet into `"Cost-effective"`,
+#'   `"Marginal cost-effective"`, `"Not cost-effective"`, or `"Uncertain"`.
+#' @param x Character vector of raw CE text tokens.
+#' @return Character vector of manuscript verdict bucket labels, with `NA_character_`
+#'   for tokens that do not match any known pattern.
+#' @export
+transform_ce_token_bucket_chr <- function(x) {
+  low <- tolower(trimws(sub("[:;,.\\s]+\\z", "", dplyr::coalesce(as.character(x), ""), perl = TRUE)))
+  dplyr::case_when(
+    grepl("uncertain|inconclusive|unknown|similar|indeterminate", low) ~ "Uncertain",
+    grepl("not\\s+cost[- ]?effective|not\\s+ce|dominated|^no\\z", low, perl = TRUE) ~ "Not cost-effective",
+    grepl("marginal|borderline", low)                                  ~ "Marginal cost-effective",
+    grepl("cost[- ]?effective|^ce\\z|dominant|^yes\\z", low, perl = TRUE) ~ "Cost-effective",
+    TRUE                                                               ~ NA_character_
+  )
+}
+
+#' Transform messy line breaks and excess whitespace into readable single-line text
+#' @param x Character vector.
+#' @return Cleaned character vector (collapses category-header line breaks after `:` to `": "`).
+#' @export
+transform_clean_text_chr <- function(x) {
+  z <- gsub(":[[:blank:]]*[\r\n]+[[:blank:]]*", ": ", as.character(x))
+  z <- gsub("[\r\n]+", " | ", z)
+  z <- stringr::str_squish(z)
+  z[!nzchar(z)] <- NA_character_
+  z
+}
+
+#' Transform intervention and comparator into one concise comparison label
+#' @param interv_chr Intervention vector.
+#' @param comp_chr Comparator vector.
+#' @return Character vector formatted as `"Intervention vs. Comparator"`.
+#' @export
+transform_comparison_chr <- function(interv_chr, comp_chr) {
+  iv <- dplyr::coalesce(transform_clean_text_chr(interv_chr), "Not stated")
+  cp <- dplyr::coalesce(transform_clean_text_chr(comp_chr),   "Not stated")
+  dplyr::case_when(
+    iv != "Not stated" & cp != "Not stated" ~ paste0(iv, " vs. ", cp),
+    iv != "Not stated"                      ~ iv,
+    cp != "Not stated"                      ~ paste0("vs. ", cp),
+    TRUE                                    ~ "Not stated"
+  )
 }
 
 #' Parse Incremental Cost and Outcome Uncertainty Bounds From Text
@@ -141,6 +197,62 @@ transform_cost_outcome_uncertainty_bounds <- function(
     )
 }
 
+#' Transform internal EE_Type_Detail codes into plain reviewer labels
+#' @param x Character vector of `EE_Type_Detail` values.
+#' @return Plain-English label vector.
+#' @export
+transform_ee_label_chr <- function(x) {
+  dplyr::case_when(
+    x == "CUA"          ~ "QALY / DALY (CUA)",
+    x == "CEA"          ~ "Clinical unit (CEA)",
+    x == "NB"           ~ "Net Monetary Benefit",
+    x == "CBA_Ratio"    ~ "ROI / Benefit-Cost Ratio",
+    x == "ICER_Unk"     ~ "ICER (unit not stated)",
+    x == "Not_Reported" ~ "Not reported text",
+    is.na(x)            ~ "Not classified",
+    TRUE                ~ as.character(x)
+  )
+}
+
+#' Transform multi-block raw summary extracts into scannable plain text with block breaks
+#' @param x Character vector of raw summary cell extracts.
+#' @return Plain UTF-8 text preserving newlines between `---` blocks.
+#' @export
+transform_extract_text_chr <- function(x) {
+  z <- as.character(x)
+  z <- gsub("\r\n|\r", "\n", z)
+  z <- gsub("\n*[[:blank:]]*-{3,}[[:blank:]]*\n*", "\n\n────────────\n\n", z)
+  z <- gsub("[[:blank:]]+", " ", z)
+  z <- gsub(" ?\n ?", "\n", z)
+  z <- trimws(z)
+  z[!nzchar(z)] <- NA_character_
+  z
+}
+
+#' Transform monetary/numeric values to clean comma-formatted display text
+#' @param x Numeric vector.
+#' @return Character vector.
+#' @export
+transform_fmt_amt_chr <- function(x) {
+  ifelse(
+    is.na(x), "—",
+    ifelse(
+      abs(x) >= 100,
+      formatC(x, format = "f", digits = 0L, big.mark = ","),
+      formatC(x, format = "f", digits = 2L, big.mark = ",")
+    )
+  )
+}
+
+#' Transform a numeric vector to rounded character or dash when missing
+#' @param x Numeric vector.
+#' @param digits_1L_int Decimal places.
+#' @return Character vector.
+#' @export
+transform_fmt_num_chr <- function(x, digits_1L_int = 3L) {
+  ifelse(is.na(x), "—", formatC(x, format = "f", digits = digits_1L_int))
+}
+
 #' Normalise time-horizon strings for comparison-key matching
 #' @param x_chr Character vector of time-horizon labels.
 #' @return Character vector of canonicalised horizon keys (`"<NA>"` when missing).
@@ -155,6 +267,47 @@ transform_horizon_key_chr <- function(x_chr) {
   out_chr <- gsub("\\b(?:wks?|weeks?)\\b", "week", out_chr)
   out_chr <- gsub("\\bdays?\\b", "day", out_chr)
   dplyr::coalesce(dplyr::na_if(out_chr, ""), "<NA>")
+}
+
+#' Transform time-horizon text into a normalised comparison key
+#' @param x Character vector of time horizons.
+#' @return Normalised key vector.
+#' @export
+transform_horizon_safe_chr <- function(x) {
+  if (exists("transform_horizon_key_chr", mode = "function")) {
+    return(transform_horizon_key_chr(x))
+  }
+  z <- tolower(stringr::str_squish(dplyr::coalesce(as.character(x), "<NA>")))
+  z <- gsub("-", " ", z, fixed = TRUE)
+  z <- gsub("\\bmonths\\b", "month", z)
+  z <- gsub("\\byears\\b", "year", z)
+  z <- gsub("\\bweeks\\b", "week", z)
+  z
+}
+
+#' Transform raw intervention labels into standardised manuscript categories
+#' @description Collapses internal whitespace, standardises known case variants
+#'   (`"Support services"`, `"Collaborative care"`), and optionally applies a
+#'   case-insensitive rename map.
+#' @param x Character vector of raw intervention labels.
+#' @param rename_chr Optional named character vector mapping raw intervention labels
+#'   (matched case-insensitively) to preferred display labels.
+#' @return Character vector of standardised intervention labels (`"Not stated"` for
+#'   blank or missing inputs).
+#' @export
+transform_interv_lbl_chr <- function(x, rename_chr = NULL) {
+  out <- trimws(gsub("\\s+", " ", dplyr::coalesce(as.character(x), "")))
+  out[!nzchar(out)] <- "Not stated"
+  low <- tolower(out)
+  out[low == "support services"]   <- "Support services"
+  out[low == "collaborative care"] <- "Collaborative care"
+  if (!is.null(rename_chr) && length(rename_chr) > 0L && !is.null(names(rename_chr))) {
+    rn_low <- tolower(trimws(names(rename_chr)))
+    idx    <- match(tolower(out), rn_low)
+    hit    <- !is.na(idx)
+    out[hit] <- unname(rename_chr[idx[hit]])
+  }
+  out
 }
 
 #' Parse Cost-Effectiveness Uncertainty Bounds From `Final_Result_Text`
@@ -470,6 +623,156 @@ transform_master_with_ext_cost_outcome_ci <- function(
   out_tb
 }
 
+#' Transform outcome measure and statistic into one concise reviewer label
+#' @param outcome_chr Outcome measure vector.
+#' @param stat_chr Statistic type vector.
+#' @param ee_raw_chr Raw `EE_Type_Detail` vector.
+#' @return Plain-English outcome/metric label vector.
+#' @export
+transform_outcome_metric_chr <- function(outcome_chr, stat_chr, ee_raw_chr) {
+  om <- dplyr::coalesce(transform_clean_text_chr(outcome_chr), "")
+  st <- dplyr::coalesce(transform_clean_text_chr(stat_chr), "")
+  dplyr::case_when(
+    nzchar(om) & nzchar(st)      ~ paste0(om, " (", st, ")"),
+    nzchar(st)                   ~ st,
+    nzchar(om)                   ~ om,
+    ee_raw_chr == "Not_Reported" ~ "Not reported",
+    TRUE                         ~ "Unit not stated"
+  )
+}
+
+#' Transform tagged cohort tibble into a unified 1:1 reviewer base tibble
+#' @param tagged_tb Classified cohort tibble (strict 1:1 row mapping preserved).
+#' @param src_ctx_tb Output from `get_source_context_tb()`.
+#' @param author_year_tb Output from `get_study_author_year_tb()`.
+#' @param conv_ls Output from `make_currency_conv_ls()`.
+#' @param gt_high_not_ce_1L_lgl Logical; score point estimates above `t_high_1L` as `Not CE`.
+#' @param t_low_1L Lower WTP threshold.
+#' @param t_high_1L Upper WTP threshold.
+#' @param prob_cut_1L Minimum CE probability cut-off.
+#' @param currency_sym_1L_chr Currency prefix for plain-English explanations.
+#' @param roi_judgement_lbl_1L_chr Verdict string for ROI/BCR > 1 without uncertainty bounds.
+#' @param verdict_short_map_chr Optional named regex-to-label map for short verdict badges.
+#' @param persp_priority_chr Perspective priority sequence.
+#' @param exclude_arm_fn Predicate function for out-of-scope interventions (`NULL` to disable).
+#' @param exclude_reason_1L_chr Audit label for rows excluded by `exclude_arm_fn`.
+#' @param prio_tb Optional priority-perspective subset tibble (e.g., jurisdiction-specific subset).
+#' @return Standardized reviewer base tibble with exact same row count as `tagged_tb`.
+#' @export
+transform_reviewer_base_tb <- function(tagged_tb,
+                                       src_ctx_tb,
+                                       author_year_tb,
+                                       conv_ls,
+                                       gt_high_not_ce_1L_lgl    = FALSE,
+                                       t_low_1L                 = 64000,
+                                       t_high_1L                = 96000,
+                                       prob_cut_1L              = 0.60,
+                                       currency_sym_1L_chr      = paste0("A", intToUtf8(36L)),
+                                       roi_judgement_lbl_1L_chr = "ROI > 1 (Judgement call)",
+                                       verdict_short_map_chr    = c(
+                                         "read paper and make judgement call" = "ROI > 1 (Judgement call)"
+                                       ),
+                                       persp_priority_chr       = c("Societal", "Healthcare", "Payer"),
+                                       exclude_arm_fn           = calculate_med_only_arm_lgl,
+                                       exclude_reason_1L_chr    = "Excluded: medication-only intervention (out of scope)",
+                                       prio_tb                  = NULL) {
+  tiered_tb <- if ("In_Interv_1perInt_lgl" %in% names(tagged_tb)) {
+    tagged_tb
+  } else {
+    add_record_tier_flags_tb(
+      tagged_tb,
+      persp_priority_chr    = persp_priority_chr,
+      exclude_arm_fn        = exclude_arm_fn,
+      exclude_reason_1L_chr = exclude_reason_1L_chr
+    )
+  }
+
+  qa_tb <- add_official_ce_qa_tb(
+    tiered_tb,
+    gt_high_not_ce_1L_lgl    = gt_high_not_ce_1L_lgl,
+    t_low_1L                 = t_low_1L,
+    t_high_1L                = t_high_1L,
+    prob_cut_1L              = prob_cut_1L,
+    currency_sym_1L_chr      = currency_sym_1L_chr,
+    roi_judgement_lbl_1L_chr = roi_judgement_lbl_1L_chr
+  )
+
+  # Optional priority-perspective subset flag (e.g., AUS priority perspectives)
+  in_prio_sub_lgl <- rep(NA, nrow(qa_tb))
+  if (!is.null(prio_tb) && is.data.frame(prio_tb) && nrow(prio_tb) > 0L) {
+    k_all <- transform_row_key_tb(qa_tb)
+    k_sub <- transform_row_key_tb(prio_tb)
+    sub_keys <- paste0(k_sub[[".k"]], "||", k_sub[[".kd"]])
+    all_keys <- paste0(k_all[[".k"]], "||", k_all[[".kd"]])
+    in_prio_sub_lgl <- all_keys %in% sub_keys
+  }
+
+  # Map row-level sheet check status per (Study_ID, Summary_Row)
+  sheet_chk_tb <- if (!is.null(conv_ls[["row_tb"]]) && nrow(conv_ls[["row_tb"]]) > 0L) {
+    conv_ls[["row_tb"]] |>
+      dplyr::group_by(.data[["Study ID"]], .data[["Sheet Row"]]) |>
+      dplyr::summarise(Sheet_Check = dplyr::first(.data[["Priority"]]), .groups = "drop") |>
+      dplyr::rename(Study_ID = "Study ID", Summary_Row_Lbl = "Sheet Row")
+  } else {
+    dplyr::tibble(Study_ID = character(0), Summary_Row_Lbl = character(0), Sheet_Check = character(0))
+  }
+
+  sr_chr <- as.character(qa_tb[[".summary_row_id"]])
+  ro_chr <- get_safe_col_chr(qa_tb, ".src_row_ord")
+
+  out_tb <- dplyr::tibble(
+    Study_ID                = as.character(qa_tb[["Paper_id"]]),
+    Summary_Row_ID          = sr_chr,
+    Summary_Row_Lbl         = paste0("Row ", sr_chr),
+    Sheet_Row               = ifelse(!is.na(ro_chr) & nzchar(ro_chr), paste0("Row ", sr_chr, " (#", ro_chr, ")"), paste0("Row ", sr_chr)),
+    Intervention            = dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(qa_tb, "Final_Intervention")), "Not stated"),
+    Comparator              = dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(qa_tb, "Final_Comparator")),   "Not stated"),
+    Comparison              = transform_comparison_chr(get_safe_col_chr(qa_tb, "Final_Intervention"), get_safe_col_chr(qa_tb, "Final_Comparator")),
+    Perspective             = dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(qa_tb, "Perspective")),  "Unspecified"),
+    Time_Horizon            = dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(qa_tb, "Time_Horizon")), "Not stated"),
+    EE_Type                 = transform_ee_label_chr(get_safe_col_chr(qa_tb, "EE_Type_Detail")),
+    Outcome_Metric          = transform_outcome_metric_chr(
+      get_safe_col_chr(qa_tb, "Outcome_Measure"),
+      get_safe_col_chr(qa_tb, "Statistic_Type"),
+      get_safe_col_chr(qa_tb, "EE_Type_Detail")
+    ),
+    Extracted_Result        = dplyr::coalesce(transform_clean_text_chr(get_safe_col_chr(qa_tb, "Final_Result_Text")), "(blank)"),
+    Reviewer_Verdict        = transform_verdict_label_chr(get_safe_col_chr(qa_tb, "CE_Code_Reviewer"), short_lgl = FALSE, verdict_short_map_chr = verdict_short_map_chr),
+    Auto_Verdict            = transform_verdict_label_chr(qa_tb[["CE_Algo_Fixed"]], short_lgl = TRUE,  verdict_short_map_chr = verdict_short_map_chr),
+    Review_Status           = qa_tb[["CE_Review_Status"]],
+    Why_Flagged             = qa_tb[["CE_Why_Flagged"]],
+    Range_In_CI_lgl         = qa_tb[["Range_In_CI_lgl"]],
+    Prob_Missed_lgl         = qa_tb[["Prob_Missed_lgl"]],
+    Is_Excluded_Interv_lgl  = qa_tb[["Is_Excluded_Interv_lgl"]],
+    In_Interv_1perInt_lgl   = qa_tb[["In_Interv_1perInt_lgl"]],
+    In_Primary_1perComp_lgl = qa_tb[["In_Primary_1perComp_lgl"]],
+    In_Priority_Set_lgl     = qa_tb[["In_Priority_Set_lgl"]],
+    N_Dropped_Tier0_int     = qa_tb[["N_Dropped_Tier0_int"]],
+    N_Dropped_Tier1_int     = qa_tb[["N_Dropped_Tier1_int"]],
+    N_Dropped_Tier2_int     = qa_tb[["N_Dropped_Tier2_int"]],
+    Drop_Reason_Tier0       = qa_tb[["Drop_Reason_Tier0"]],
+    Interv_View_Lbl         = qa_tb[["Interv_View_Lbl"]],
+    Primary_View_Lbl        = qa_tb[["Primary_View_Lbl"]],
+    Priority_View_Lbl       = qa_tb[["Priority_View_Lbl"]],
+    Record_Tier_Key         = qa_tb[["Record_Tier_Key"]],
+    In_Prio_Subset_Lbl      = ifelse(is.na(in_prio_sub_lgl), NA_character_, ifelse(in_prio_sub_lgl, "Yes", "No"))
+  ) |>
+    dplyr::left_join(dplyr::select(author_year_tb, "Study_ID", "Author_Year"), by = "Study_ID") |>
+    dplyr::left_join(
+      dplyr::select(src_ctx_tb, Study_ID = "Paper_id", Summary_Row_ID = ".summary_row_id", "Source_Extract"),
+      by = c("Study_ID", "Summary_Row_ID")
+    ) |>
+    dplyr::left_join(sheet_chk_tb, by = c("Study_ID", "Summary_Row_Lbl")) |>
+    dplyr::mutate(
+      Author_Year    = dplyr::coalesce(.data[["Author_Year"]], paste0("Study ", .data[["Study_ID"]])),
+      Source_Extract = dplyr::coalesce(.data[["Source_Extract"]], "—"),
+      Sheet_Check    = dplyr::coalesce(.data[["Sheet_Check"]], "OK")
+    )
+
+  stopifnot(nrow(out_tb) == nrow(tagged_tb))
+  out_tb
+}
+
 #' Normalize Multi-Line or Numbered Reviewer Cost-Effectiveness Labels
 #'
 #' Parses raw reviewer CE judgment strings-including multi-arm `(1) ... (2) ...`
@@ -507,6 +810,50 @@ transform_reviewer_ce <- function(ce_code_raw_chr, item_nbr_int = NA_integer_) {
 
     transform_single_reviewer_ce_chr(paste(lines_chr, collapse = " "))
   })
+}
+
+#' Transform a tibble by attaching compact duplicate-safe row keys
+#' @param tb Classified cohort tibble.
+#' @return Tibble with `.k` and `.kd` columns.
+#' @export
+transform_row_key_tb <- function(tb) {
+  tb |>
+    dplyr::mutate(
+      .k = paste(
+        dplyr::coalesce(as.character(.data[["Paper_id"]]), "<NA>"),
+        dplyr::coalesce(as.character(.data[[".summary_row_id"]]), "<NA>"),
+        dplyr::coalesce(stringr::str_squish(as.character(.data[["Perspective"]])), "<NA>"),
+        dplyr::coalesce(stringr::str_squish(as.character(.data[["Final_Result_Text"]])), "<NA>"),
+        sep = "||"
+      )
+    ) |>
+    dplyr::group_by(.data[[".k"]]) |>
+    dplyr::mutate(.kd = dplyr::row_number()) |>
+    dplyr::ungroup()
+}
+
+#' Transform raw delivery-setting labels into standardised display categories
+#' @description Trims whitespace, line breaks, and trailing punctuation, then maps
+#'   common variants (clinical, non-clinical/community, online, telehealth, mixed)
+#'   to canonical setting labels.
+#' @param x Character vector of raw delivery-setting labels from a summary sheet.
+#' @param non_clinical_lbl_1L Length-1 character display label applied to `"Non-clinical"`
+#'   and `"Community"` values (default `"Community"`).
+#' @return Character vector of standardised delivery-setting labels (`"Not stated"` for
+#'   blank or missing inputs).
+#' @export
+transform_setting_lbl_chr <- function(x, non_clinical_lbl_1L = "Community") {
+  out <- trimws(sub("[:;,.\\s]+\\z", "", gsub("\r\n|\r|\n", " ", dplyr::coalesce(as.character(x), "")), perl = TRUE))
+  low <- tolower(out)
+  dplyr::case_when(
+    !nzchar(low)                                     ~ "Not stated",
+    grepl("^clinical\\b", low)                       ~ "Clinical",
+    grepl("^non[- ]?clinical\\b|^community\\b", low) ~ non_clinical_lbl_1L,
+    grepl("^online\\b", low)                         ~ "Online",
+    grepl("^telehealth\\b", low)                     ~ "Telehealth",
+    grepl("^mixed\\b", low)                          ~ "Mixed",
+    TRUE                                             ~ out
+  )
 }
 
 #' Normalize a Single Reviewer Cost-Effectiveness Judgment String
@@ -3018,6 +3365,30 @@ transform_to_strip_trailing_plus <- function(x) {
     stringr::str_sub(x, 1L, -2L),
     x
   )
+}
+
+#' Transform CE verdict codes into consistent plain labels
+#' @param x Character vector of CE verdicts.
+#' @param short_lgl Logical; apply `verdict_short_map_chr` abbreviations for compact displays.
+#' @param verdict_short_map_chr Optional named character vector mapping case-insensitive regex
+#'   patterns (names) to short display labels (values) when `short_lgl = TRUE`.
+#' @return Plain-English verdict vector.
+#' @export
+transform_verdict_label_chr <- function(x,
+                                        short_lgl             = FALSE,
+                                        verdict_short_map_chr = c(
+                                          "read paper and make judgement call" = "ROI > 1 (Judgement call)"
+                                        )) {
+  z <- stringr::str_squish(as.character(x))
+  out <- ifelse(is.na(z) | !nzchar(z), "Not scored / blank", z)
+  if (isTRUE(short_lgl) && !is.null(verdict_short_map_chr) && length(verdict_short_map_chr) > 0L) {
+    pats <- names(verdict_short_map_chr)
+    for (i in seq_along(verdict_short_map_chr)) {
+      hit <- grepl(pats[i], out, ignore.case = TRUE)
+      out[hit] <- unname(verdict_short_map_chr[i])
+    }
+  }
+  out
 }
 
 #' Apply Manual Field-Level Quality Assurance Overrides to the Master Table

@@ -1059,6 +1059,29 @@ get_clean_temporal_segment <- function(text_chr) {
   out_chr
 }
 
+#' Get a cohort object from the global environment or an RDS lock file
+#' @description Looks up a named cohort object in `.GlobalEnv` (returning it if found)
+#'   and otherwise falls back to reading `rds_file_1L` from `lock_dir_1L` via [readRDS()].
+#' @param obj_name_1L Length-1 character name of the object to look up in `.GlobalEnv`
+#'   (e.g., `"aus_rev_allp"` or `"intl_fix3"`).
+#' @param rds_file_1L Length-1 character filename (or relative path within `lock_dir_1L`)
+#'   of the fallback `.rds` file to read if the object is not found in `.GlobalEnv`.
+#' @param lock_dir_1L Optional length-1 character path to the directory containing
+#'   `rds_file_1L` (default `NULL`; skipped when `NULL` or `""`).
+#' @return The retrieved cohort object from `.GlobalEnv` (or its search path) or from
+#'   `file.path(lock_dir_1L, rds_file_1L)`, or `NULL` if neither exists.
+#' @export
+get_cohort_obj <- function(obj_name_1L, rds_file_1L, lock_dir_1L = NULL) {
+  if (exists(obj_name_1L, envir = .GlobalEnv)) {
+    return(get(obj_name_1L, envir = .GlobalEnv))
+  }
+  if (!is.null(lock_dir_1L) && nzchar(lock_dir_1L)) {
+    fp <- file.path(lock_dir_1L, rds_file_1L)
+    if (file.exists(fp)) return(readRDS(fp))
+  }
+  NULL
+}
+
 #' Extract a Typed Column or Return Typed Missing Defaults
 #'
 #' @param data_tb Data frame or tibble.
@@ -1944,6 +1967,17 @@ get_first_col_chr <- function(tb, candidates_chr, default_1L = NA_character_) {
   if (length(hits) > 0L) hits[1L] else default_1L
 }
 
+#' Get first non-missing, non-blank element of a character vector
+#' @param x Character vector.
+#' @param fallback_1L_chr Scalar returned if no valid element exists.
+#' @return Scalar character.
+#' @export
+get_first_nonblank_chr <- function(x, fallback_1L_chr = NA_character_) {
+  vals <- as.character(x)
+  vals <- vals[!is.na(vals) & nzchar(trimws(vals)) & vals != "—"]
+  if (length(vals) > 0L) vals[1L] else fallback_1L_chr
+}
+
 #' Identify High-Quality Study Ratings
 #'
 #' @param quality_vec Vector coercible to character containing study quality
@@ -2224,6 +2258,40 @@ get_normalized_horizon <- function(
   }
 
   value_chr
+}
+
+#' Get numbered entries parsed from a summary-sheet cell
+#' @description Splits strings formatted like `"(1) Telehealth\n(2) Online"` into a
+#'   named character vector keyed by the entry index. Returns `character(0)` for blank
+#'   inputs, unnumbered text, or range notation such as `"(1)-(4)"`.
+#' @param x Length-1 character value (or vector coerced to character) containing
+#'   numbered entries.
+#' @return Named character vector mapping entry index strings (e.g., `"1"`, `"2"`) to
+#'   trimmed entry labels, or `character(0)` when no standalone numbered entries are parsed.
+#' @export
+get_numbered_entries_chr <- function(x) {
+  txt <- gsub("\r\n|\r", "\n", dplyr::coalesce(as.character(x), ""))
+  txt <- trimws(txt)
+  if (!nzchar(txt)) return(character(0L))
+
+  pos <- gregexpr("\\(\\s*[0-9]+\\s*\\)", txt)[[1L]]
+  if (length(pos) == 1L && pos[1L] == -1L) return(character(0L))
+
+  lens <- attr(pos, "match.length")
+  # Bail out cleanly if syntax contains ranges like "(1)-(4)" or "(1)-(2)"
+  if (grepl("\\)\\s*[-\u2013]\\s*\\(", txt)) return(character(0L))
+
+  vals <- character(length(pos))
+  keys <- character(length(pos))
+  for (i in seq_along(pos)) {
+    k_raw   <- substr(txt, pos[i], pos[i] + lens[i] - 1L)
+    keys[i] <- gsub("[^0-9]", "", k_raw)
+    start_j <- pos[i] + lens[i]
+    end_j   <- if (i < length(pos)) pos[i + 1L] - 1L else nchar(txt)
+    vals[i] <- trimws(substr(txt, start_j, end_j))
+  }
+  keep <- nzchar(vals)
+  stats::setNames(vals[keep], keys[keep])
 }
 
 #' Parse Status, Unscaled Numeric Value, and Scale Unit From Result Text
@@ -2925,6 +2993,25 @@ get_result_status <- function(
   "Unknown"
 }
 
+#' Get a character column safely from a tibble, returning fallback if absent
+#' @param tb Tibble or data frame.
+#' @param col_1L_chr Column name.
+#' @param default_1L_chr Fallback scalar when column is absent.
+#' @return Character vector of length `nrow(tb)`.
+#' @export
+get_safe_col_chr <- function(tb, col_1L_chr, default_1L_chr = NA_character_) {
+  if (col_1L_chr %in% names(tb)) as.character(tb[[col_1L_chr]]) else rep(default_1L_chr, nrow(tb))
+}
+
+#' Get a numeric column safely from a tibble, returning NA if absent
+#' @param tb Tibble or data frame.
+#' @param col_1L_chr Column name.
+#' @return Numeric vector of length `nrow(tb)`.
+#' @export
+get_safe_col_num <- function(tb, col_1L_chr) {
+  if (col_1L_chr %in% names(tb)) suppressWarnings(as.numeric(tb[[col_1L_chr]])) else rep(NA_real_, nrow(tb))
+}
+
 #' Tokenize Normalized Text Into Unique Alphanumeric Tokens
 #'
 #' Lowercases strings, splits on non-alphanumeric characters, and strips empty
@@ -2950,6 +3037,53 @@ get_shared_text_tokens <- function(
     toks <- unique(setdiff(toks, excl_chr))
     toks[nchar(toks) >= as.integer(min_chars_1L_int)]
   })
+}
+
+#' Get original summary cell extracts and source Author_Year from a cohort list or visual_compare_tb
+#' @param cohort_or_vc_obj Cohort results list containing `pipe_ls$visual_compare_tb`, or a bare `visual_compare_tb` data frame.
+#' @param raw_sum_col_1L_chr Preferred raw summary text column name (auto-falls back to first `^Raw_Sum_CE` column if absent).
+#' @return Tibble keyed by character `(Paper_id, .summary_row_id)`.
+#' @export
+get_source_context_tb <- function(cohort_or_vc_obj,
+                                  raw_sum_col_1L_chr = "Raw_Sum_CE_2024") {
+  vc_tb <- if (is.data.frame(cohort_or_vc_obj)) {
+    cohort_or_vc_obj
+  } else if (is.list(cohort_or_vc_obj)) {
+    cohort_or_vc_obj[["pipe_ls"]][["visual_compare_tb"]]
+  } else {
+    NULL
+  }
+
+  empty_tb <- dplyr::tibble(
+    Paper_id        = character(0),
+    .summary_row_id = character(0),
+    Source_Extract  = character(0),
+    Author_Year_Src = character(0)
+  )
+  if (is.null(vc_tb) || !is.data.frame(vc_tb) || nrow(vc_tb) == 0L) return(empty_tb)
+
+  raw_col <- if (!is.null(raw_sum_col_1L_chr) && raw_sum_col_1L_chr %in% names(vc_tb)) {
+    raw_sum_col_1L_chr
+  } else {
+    hits <- grep("^Raw_Sum_CE", names(vc_tb), value = TRUE)
+    if (length(hits) > 0L) hits[1L] else NA_character_
+  }
+  has_raw <- !is.na(raw_col)
+  has_ay  <- "Author_Year" %in% names(vc_tb)
+  if (!has_raw && !has_ay) return(empty_tb)
+
+  dplyr::tibble(
+    Paper_id        = as.character(vc_tb[["Paper_id"]]),
+    .summary_row_id = as.character(vc_tb[[".summary_row_id"]]),
+    Source_Extract  = if (has_raw) transform_extract_text_chr(vc_tb[[raw_col]]) else NA_character_,
+    Author_Year_Src = if (has_ay)  transform_clean_text_chr(vc_tb[["Author_Year"]]) else NA_character_
+  ) |>
+    dplyr::group_by(.data[["Paper_id"]], .data[[".summary_row_id"]]) |>
+    dplyr::summarise(
+      Source_Extract  = get_first_nonblank_chr(.data[["Source_Extract"]], NA_character_),
+      Author_Year_Src = get_first_nonblank_chr(.data[["Author_Year_Src"]], NA_character_),
+      .groups = "drop"
+    )
 }
 
 #' Segment Result Text Into Typed Statistic Blocks
@@ -3098,6 +3232,37 @@ get_statistic_blocks <- function(
   dplyr::bind_rows(out_ls)
 }
 
+#' Get canonical one-row-per-study Author / Year lookup (preserving metadata vs. source strings)
+#' @param cl_tb Cohort `classified_tb`.
+#' @param src_ctx_tb Tibble from `get_source_context_tb()`.
+#' @return Tibble with `Study_ID`, `Author_Year`, `Author_Year_Meta`, `Author_Year_Src`.
+#' @export
+get_study_author_year_tb <- function(cl_tb, src_ctx_tb) {
+  ids_chr <- sort(unique(as.character(cl_tb[["Paper_id"]])))
+  meta_tb <- dplyr::tibble(
+    Study_ID         = as.character(cl_tb[["Paper_id"]]),
+    Author_Year_Meta = transform_clean_text_chr(get_safe_col_chr(cl_tb, "Author_Year"))
+  ) |>
+    dplyr::group_by(.data[["Study_ID"]]) |>
+    dplyr::summarise(Author_Year_Meta = get_first_nonblank_chr(.data[["Author_Year_Meta"]], NA_character_), .groups = "drop")
+
+  src_tb <- if (nrow(src_ctx_tb) > 0L) {
+    src_ctx_tb |>
+      dplyr::group_by(.data[["Paper_id"]]) |>
+      dplyr::summarise(Author_Year_Src = get_first_nonblank_chr(.data[["Author_Year_Src"]], NA_character_), .groups = "drop") |>
+      dplyr::rename(Study_ID = "Paper_id")
+  } else {
+    dplyr::tibble(Study_ID = character(0), Author_Year_Src = character(0))
+  }
+
+  dplyr::tibble(Study_ID = ids_chr) |>
+    dplyr::left_join(meta_tb, by = "Study_ID") |>
+    dplyr::left_join(src_tb,  by = "Study_ID") |>
+    dplyr::mutate(
+      Author_Year = dplyr::coalesce(.data[["Author_Year_Meta"]], .data[["Author_Year_Src"]], paste0("Study ", .data[["Study_ID"]]))
+    )
+}
+
 #' Expand and Normalize Delimited Study Perspective Strings
 #'
 #' @param perspective_chr Character string containing one or more perspectives
@@ -3167,6 +3332,21 @@ get_summary_ce_result_cols <- function(summary_tb) {
   non_meta <- cands[!stringr::str_detect(cands, meta_pat)]
   ce_cols  <- non_meta[stringr::str_detect(non_meta, "(?i)\\b(?:results?|ce|icer|icur|inmb|nmb|roi|bcr)\\b")]
   if (length(ce_cols) > 0L) ce_cols else non_meta[vapply(summary_tb[non_meta], is.character, logical(1L))]
+}
+
+#' Get summary-sheet row indices from Sheet Row display labels
+#' @description Extracts the integer row index `N` from labels such as `"Row 36 (#95)"`.
+#' @param x Character vector of `Sheet Row` display labels.
+#' @return Integer vector of the same length as `x`, with `NA_integer_` where no
+#'   `"Row <digits>"` token is present.
+#' @export
+get_summary_row_idx_int <- function(x) {
+  txt <- dplyr::coalesce(as.character(x), "")
+  m   <- regexpr("Row\\s+[0-9]+", txt)
+  out <- rep(NA_integer_, length(txt))
+  ok  <- m > 0L
+  out[ok] <- suppressWarnings(as.integer(gsub("[^0-9]", "", regmatches(txt, m))))
+  out
 }
 
 #' Split Multi-Horizon Result Text Into Time-Horizon-Specific Segments

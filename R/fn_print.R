@@ -141,3 +141,44 @@ print_paper <- function(paper_id_chr, pipe_ls, raw_data_ls = NULL) {
 
   invisible(pid)
 }
+
+#' Print concise console summary (filename only; full paths redacted for public-repo safety)
+#' @param res_ls Either a single list returned by `write_validation_report_html()`
+#'   or a named list of multiple such results.
+#' @return Invisibly returns `res_ls`.
+#' @export
+print_validation_summary <- function(res_ls) {
+  items_ls <- if (is.list(res_ls) && all(c("path", "report_ls") %in% names(res_ls))) {
+    list(res_ls)
+  } else {
+    res_ls
+  }
+
+  for (item in items_ls) {
+    rep  <- item[["report_ls"]]
+    pth  <- item[["path"]]
+    f_mb <- if (file.exists(pth)) round(file.info(pth)[["size"]] / (1024 * 1024), 2L) else NA_real_
+    cat(sprintf("\n================ %s (%s MB) ================\n", rep[["cohort_1L"]], f_mb))
+    cat(sprintf("File: %s\n", basename(pth)))
+    cat(sprintf("Perspective priority: %s\n", rep[["persp_order_lbl_1L"]]))
+    cat(sprintf(
+      "Records: %d (1/Interv) | %d (1/Comp) | %d (Priority) | %d (All) | %d Studies\n",
+      rep[["n_interv"]], rep[["n_primary"]], rep[["n_priority"]], rep[["n_all"]], rep[["n_studies"]]
+    ))
+    cat(sprintf(
+      "Tab 2 Data Input Issues: %d High / %d Total (incl. %d excluded rows in %d studies)\n",
+      sum(rep[["issues_tb"]][["Priority"]] == "High - Check Source"),
+      nrow(rep[["issues_tb"]]), rep[["n_med_excl"]], rep[["n_med_studies"]]
+    ))
+    cat(sprintf(
+      "Tab 3 Sheet Mismatches: %d High / %d Med | Index Flags: %d High / %d Med\n",
+      rep[["conv_ls"]][["n_row_high"]], rep[["conv_ls"]][["n_row_med"]],
+      rep[["conv_ls"]][["n_idx_high"]], rep[["conv_ls"]][["n_idx_med"]]
+    ))
+    cat(sprintf(
+      "Tab 5B Audited Drops/Exclusions: %d rows | Tab 5A Overlapping Metrics: %d rows\n",
+      nrow(rep[["interv_dropped_tb"]]), nrow(rep[["overlap_tb"]])
+    ))
+  }
+  invisible(res_ls)
+}
