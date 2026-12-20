@@ -4,7 +4,7 @@ date: "`r params$report_date_1L`"
 params:
   report_date_1L: ""
   bundle_rds_1L: ""
-  functions_path_1L: "R/functions.R"
+  functions_path_1L: ""
   font_1L: "Arial"
 output:
   pdf_document:
@@ -29,16 +29,39 @@ header-includes:
   - \renewcommand{\tableofcontents}{\clearpage\oldtableofcontents\clearpage}
 ---
 
-**Note:** *This report contains unpublished research findings and is not for dissemination outside the Value in Mind Expert Advisory Group and Project Team.*
-
 ```{r setup, include=FALSE}
 knitr::opts_chunk[['set']](echo = FALSE, message = FALSE, warning = FALSE)
 library(dplyr)
 library(stringr)
 library(flextable)
 library(officer)
+if (!is.null(params[['functions_path_1L']]) &&
+    nzchar(params[['functions_path_1L']]) &&
+    file.exists(params[['functions_path_1L']])) {
+  source(params[['functions_path_1L']], local = TRUE)
+} else if (!exists('make_intv_type_menu_ft', mode = 'function')) {
+  if (requireNamespace('pkgload', quietly = TRUE) && file.exists('DESCRIPTION')) {
+    pkgload::load_all('.', quiet = TRUE)
+  } else if (requireNamespace('pkgload', quietly = TRUE) && file.exists('../../DESCRIPTION')) {
+    pkgload::load_all('../..', quiet = TRUE)
+  } else {
+    suppressPackageStartupMessages(library(compendium))
+  }
+}
 
-source(params[['functions_path_1L']], local = TRUE)
+make_page_break_md_chr <- function() {
+  bt <- strrep('`', 3L)
+  if (knitr::is_latex_output()) {
+    '\n\n\\newpage\n\n'
+  } else if (isTRUE(knitr::pandoc_to('docx'))) {
+    paste0('\n\n', bt, '{=openxml}\n<w:p><w:r><w:br w:type="page"/></w:r></w:p>\n', bt, '\n\n')
+  } else if (isTRUE(knitr::is_html_output())) {
+    paste0('\n\n', bt, '{=html}\n<div class="page-break" style="page-break-before: always; break-before: page;"></div>\n', bt, '\n\n')
+  } else {
+    '\n\n'
+  }
+}
+
 bundle_ls   <- readRDS(params[['bundle_rds_1L']])
 menu_tb     <- bundle_ls[['menu_tb']]
 codebook_tb <- bundle_ls[['codebook_tb']]
@@ -55,7 +78,7 @@ flextable::set_flextable_defaults(
 )
 ```
 
-\newpage
+`r if (!isTRUE(knitr::pandoc_to('docx'))) make_page_break_md_chr()`
 
 # Guide and abbreviations
 
@@ -107,9 +130,9 @@ flextable::flextable(legend_tb) %>%
   flextable::width(j = 2, width = 8.0)
 ```
 
-\newpage
+`r make_page_break_md_chr()`
 
-```{r}
+```{r menu-chapters, results='asis'}
 all_cats_chr  <- sort(unique(menu_tb[['PF_Category']]))
 tail_cats_chr <- intersect('Other', all_cats_chr)
 pf_cats_chr   <- c(setdiff(all_cats_chr, tail_cats_chr), tail_cats_chr)
@@ -117,15 +140,17 @@ pf_cats_chr   <- c(setdiff(all_cats_chr, tail_cats_chr), tail_cats_chr)
 for (chap_idx in seq_along(pf_cats_chr)) {
   pf_1L  <- pf_cats_chr[chap_idx]
   cat_tb <- dplyr::filter(menu_tb, .data[['PF_Category']] == pf_1L)
-  n_aus  <- sum(cat_tb[['Aus_Total']])
-  n_intl <- sum(cat_tb[['Intl_Total']])
-  n_act  <- sum(!cat_tb[['Aus_Already_Assessed']])
-  n_eff  <- sum(cat_tb[['Eff_Total']] > 0L)
+  n_aus  <- sum(cat_tb[['Aus_Total']], na.rm = TRUE)
+  n_intl <- sum(cat_tb[['Intl_Total']], na.rm = TRUE)
+  n_act  <- sum(!cat_tb[['Aus_Already_Assessed']], na.rm = TRUE) # or !dplyr::coalesce(..., FALSE)
+  n_eff  <- sum(cat_tb[['Eff_Total']] > 0L, na.rm = TRUE)
 
-  cat('\n\\newpage\n\n')
+  if (chap_idx > 1L) cat(make_page_break_md_chr())
   cat(sprintf('# %d. %s\n\n', chap_idx, pf_1L))
-  cat(sprintf('**Chapter Summary:** %d unique strata (%d active candidates without HQ Australian evaluation; %d with effectiveness synthesis) | %d Australian and %d International high-quality CE comparisons.\n\n',
-              nrow(cat_tb), n_act, n_eff, n_aus, n_intl))
+  cat(sprintf(
+    '**Chapter Summary:** %d unique strata (%d active candidates without HQ Australian evaluation; %d with effectiveness synthesis) | %d Australian and %d International high-quality CE comparisons.\n\n',
+    nrow(cat_tb), n_act, n_eff, n_aus, n_intl
+  ))
 
   raw_itypes_chr  <- unique(cat_tb[['Intervention_Type']])
   tail_itypes_chr <- intersect(c('Mixed', 'General / Unspecified', 'General / None', 'Unspecified'), raw_itypes_chr)
@@ -139,16 +164,24 @@ for (chap_idx in seq_along(pf_cats_chr)) {
     sub_heading_1L <- get_intv_type_heading_chr(itype_1L, codebook_tb)
     fn_labels_chr  <- make_row_footnote_labels_chr(sub_tb)
 
-    cat(sprintf('\n## %s\n\n', sub_heading_1L))
-    cat(sprintf('*Strata: %d (%d active; %d with effectiveness data) | CE Comparisons: %d Australian, %d International*\n\n',
-                nrow(sub_tb), sum(!sub_tb[['Aus_Already_Assessed']]), sum(sub_tb[['Eff_Total']] > 0L), sum(sub_tb[['Aus_Total']]), sum(sub_tb[['Intl_Total']])))
+    cat(sprintf('\n\n## %s\n\n', sub_heading_1L))
+    cat(sprintf(
+      '*Strata: %d (%d active; %d with effectiveness data) | CE Comparisons: %d Australian, %d International*\n\n',
+      nrow(sub_tb),
+      sum(!sub_tb[['Aus_Already_Assessed']], na.rm = TRUE),
+      sum(sub_tb[['Eff_Total']] > 0L, na.rm = TRUE),
+      sum(sub_tb[['Aus_Total']], na.rm = TRUE),
+      sum(sub_tb[['Intl_Total']], na.rm = TRUE)
+    ))
 
     ft <- make_intv_type_menu_ft(sub_tb, fn_labels_chr)
-    cat(knitr::knit_print(ft))
+    if (!is.null(ft)) {
+      cat('\n\n')
+      cat(knitr::knit_print(ft))
+      cat('\n\n')
+    }
     write_row_interventions_note(sub_tb, fn_labels_chr)
   }
 }
 ```
 
-
-\newpage

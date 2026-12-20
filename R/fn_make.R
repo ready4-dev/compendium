@@ -1720,6 +1720,126 @@ make_cohort_manuscript_ls <- function(cohort_ls,
   )
 }
 
+#' Make cohort selection applying perspective priority, grain filter, and conflict policy
+#'
+#' @param tb Cohort `classified_tb` tibble.
+#' @param cohort_label_1L_chr Cohort label (`"Australia"` or `"International"`).
+#' @param gt_high_not_ce_1L_lgl Logical upper-threshold rule passed to `add_official_ce_qa_tb()`.
+#' @param persp_priority_chr Permutation of `c("Societal", "Healthcare", "Payer")`, or `NULL` when `grain_1L_chr == "all"`.
+#' @param grain_1L_chr One of `"paper_interv"`, `"paper_comp"`, `"priority"`, or `"all"`.
+#' @param conflict_policy_1L_chr Either `"keep"` or `"exclude_active"`.
+#' @param conflict_timing_1L_chr Either `"after_collapse"` (default) or `"before_collapse"`.
+#' @param algo_verdict_col_1L_chr Either `"CE_Algo_Fixed"` or `"CE_Classification_Algo"`.
+#' @param marginal_ce_policy_1L_chr Either `"strict"` or `"compatible"`.
+#' @param exclude_med_only_arm_1L_lgl Logical; exclude medication-only arms via `calculate_med_only_arm_lgl()`.
+#' @return Named list with `selected_tb`, `audit_tb`, `dropped_tb`, and `counts_ls`.
+#' @keywords internal
+make_cohort_policy_selection_ls <- function(
+    tb,
+    cohort_label_1L_chr,
+    gt_high_not_ce_1L_lgl,
+    persp_priority_chr          = c("Societal", "Healthcare", "Payer"),
+    grain_1L_chr                = c("paper_interv", "paper_comp", "priority", "all"),
+    conflict_policy_1L_chr      = c("keep", "exclude_active"),
+    conflict_timing_1L_chr      = c("after_collapse", "before_collapse"),
+    algo_verdict_col_1L_chr     = c("CE_Algo_Fixed", "CE_Classification_Algo"),
+    marginal_ce_policy_1L_chr   = c("strict", "compatible"),
+    exclude_med_only_arm_1L_lgl = TRUE
+) {
+  grain_1L_chr              <- match.arg(grain_1L_chr)
+  conflict_policy_1L_chr    <- match.arg(conflict_policy_1L_chr)
+  conflict_timing_1L_chr    <- match.arg(conflict_timing_1L_chr)
+  algo_verdict_col_1L_chr   <- match.arg(algo_verdict_col_1L_chr)
+  marginal_ce_policy_1L_chr <- match.arg(marginal_ce_policy_1L_chr)
+
+  if (!identical(grain_1L_chr, "all") && is.null(persp_priority_chr)) {
+    stop(
+      "`persp_priority_chr` must be a permutation of c('Societal', 'Healthcare', 'Payer') when `grain_1L_chr != 'all'`.",
+      call. = FALSE
+    )
+  }
+
+  # 1. Refresh QA + conflict columns (drop stale copies first)
+  work_tb <- tb %>%
+    dplyr::select(-dplyr::any_of(c(
+      "CE_Algo_Fixed", "CE_Algo_Allowable", "CE_Why_Flagged", "CE_Review_Status",
+      "Range_In_CI_lgl", "Prob_Missed_lgl",
+      "CE_Classification_Reviewer", "CE_Algo_Verdict_Used",
+      "CE_Algo_Allowable_Used", "Conflict_Type", "Active_Conflict_lgl",
+      "In_Interv_1perInt_lgl", "Interv_View_Lbl"
+    ))) %>%
+    add_official_ce_qa_tb(gt_high_not_ce_1L_lgl = gt_high_not_ce_1L_lgl) %>%
+    add_ce_conflict_flags_tb(
+      algo_verdict_col_1L_chr   = algo_verdict_col_1L_chr,
+      marginal_ce_policy_1L_chr = marginal_ce_policy_1L_chr
+    ) %>%
+    dplyr::mutate(Cohort = cohort_label_1L_chr)
+
+  n_input    <- nrow(work_tb)
+  dropped_tb <- work_tb[0L, , drop = FALSE]
+
+  # 2a. Optional conflict drop BEFORE perspective/grain collapse
+  if (identical(conflict_policy_1L_chr, "exclude_active") &&
+      identical(conflict_timing_1L_chr, "before_collapse")) {
+    dropped_tb <- dplyr::filter(work_tb, dplyr::coalesce(.data[["Active_Conflict_lgl"]], FALSE))
+    work_tb    <- dplyr::filter(work_tb, !dplyr::coalesce(.data[["Active_Conflict_lgl"]], FALSE))
+  }
+
+  # 3. Recompute perspective/grain flags fresh using requested persp_priority_chr
+  excl_fn      <- if (isTRUE(exclude_med_only_arm_1L_lgl)) calculate_med_only_arm_lgl else NULL
+  eff_prio_chr <- if (is.null(persp_priority_chr)) c("Societal", "Healthcare", "Payer") else persp_priority_chr
+
+  if (!identical(grain_1L_chr, "all") || isTRUE(exclude_med_only_arm_1L_lgl)) {
+    work_tb <- add_record_tier_flags_tb(
+      work_tb,
+      persp_priority_chr = eff_prio_chr,
+      exclude_arm_fn     = excl_fn
+    )
+  }
+
+  if (identical(grain_1L_chr, "paper_interv")) {
+    stopifnot("In_Interv_1perInt_lgl" %in% names(work_tb))
+    work_tb <- dplyr::filter(work_tb, dplyr::coalesce(as.logical(.data[["In_Interv_1perInt_lgl"]]), FALSE))
+  } else if (identical(grain_1L_chr, "paper_comp")) {
+    comp_flag_chr <- grep("Comp.*_lgl$", names(work_tb), value = TRUE)
+    if (length(comp_flag_chr) == 0L) {
+      stop("Could not detect 1/Comp flag column from `add_record_tier_flags_tb()`. Inspect `grep('_lgl$', names(work_tb), value = TRUE)`.", call. = FALSE)
+    }
+    work_tb <- dplyr::filter(work_tb, dplyr::coalesce(as.logical(.data[[comp_flag_chr[1L]]]), FALSE))
+  } else if (identical(grain_1L_chr, "priority")) {
+    prio_flag_chr <- grep("Prio.*_lgl$", names(work_tb), value = TRUE)
+    if (length(prio_flag_chr) == 0L) {
+      stop("Could not detect Priority flag column from `add_record_tier_flags_tb()`. Inspect `grep('_lgl$', names(work_tb), value = TRUE)`.", call. = FALSE)
+    }
+    work_tb <- dplyr::filter(work_tb, dplyr::coalesce(as.logical(.data[[prio_flag_chr[1L]]]), FALSE))
+  }
+
+  n_post_grain <- nrow(work_tb)
+  audit_tb     <- work_tb
+
+  # 2b. Default conflict drop AFTER perspective/grain collapse
+  if (identical(conflict_policy_1L_chr, "exclude_active") &&
+      identical(conflict_timing_1L_chr, "after_collapse")) {
+    dropped_tb <- dplyr::filter(work_tb, dplyr::coalesce(.data[["Active_Conflict_lgl"]], FALSE))
+    work_tb    <- dplyr::filter(work_tb, !dplyr::coalesce(.data[["Active_Conflict_lgl"]], FALSE))
+  }
+
+  list(
+    selected_tb = work_tb,
+    audit_tb    = audit_tb,
+    dropped_tb  = dropped_tb,
+    counts_ls   = list(
+      cohort       = cohort_label_1L_chr,
+      n_input      = n_input,
+      n_post_grain = n_post_grain,
+      n_dropped    = nrow(dropped_tb),
+      n_final      = nrow(work_tb),
+      n_final_hq   = sum(get_high_quality_lgl(work_tb[["Quality"]]), na.rm = TRUE)
+    )
+  )
+}
+
+
 #' Make a cohort validation report bundle
 #' @description Builds the structured list of tables, confusion matrices, audit flags,
 #'   tooltips, and optional Tab 9 manuscript-summary audit outputs consumed by
@@ -3336,6 +3456,211 @@ make_eag_menu_bundle_ls <- function(ingested_ls, pooled_analysis_ls, exclude_med
     ref_docx_1L       = ref_docx_1L
   )
 }
+
+#' Make policy-controlled EAG Intervention Menu bundle from locked cohorts
+#'
+#' @export
+make_eag_menu_policy_bundle_ls <- function(
+    ingested_ls,
+    aus_cohort_ls,
+    intl_cohort_ls,
+    out_dir_1L_chr,
+    persp_priority_chr            = c("Societal", "Healthcare", "Payer"),
+    grain_1L_chr                  = c("paper_interv", "paper_comp", "priority", "all"),
+    verdict_source_1L_chr         = c("reviewer", "algorithm"),
+    algo_verdict_col_1L_chr       = c("CE_Algo_Fixed", "CE_Classification_Algo"),
+    conflict_policy_1L_chr        = c("keep", "exclude_active"),
+    conflict_timing_1L_chr        = c("after_collapse", "before_collapse"),
+    marginal_ce_policy_1L_chr     = c("strict", "compatible"),
+    menu_marginal_bucket_1L_chr   = c("ce", "uncertain"),
+    exclude_med_only_arm_1L_lgl   = TRUE,
+    exclude_med_neuro_1L_lgl      = TRUE,
+    drop_excluded_pf_cats_1L_lgl  = TRUE,
+    use_parent_chapters_1L_lgl    = FALSE,
+    parent_map_tb                 = make_pf_parent_map_tb()
+) {
+  grain_1L_chr                <- match.arg(grain_1L_chr)
+  verdict_source_1L_chr       <- match.arg(verdict_source_1L_chr)
+  algo_verdict_col_1L_chr     <- match.arg(algo_verdict_col_1L_chr)
+  conflict_policy_1L_chr      <- match.arg(conflict_policy_1L_chr)
+  conflict_timing_1L_chr      <- match.arg(conflict_timing_1L_chr)
+  marginal_ce_policy_1L_chr   <- match.arg(marginal_ce_policy_1L_chr)
+  menu_marginal_bucket_1L_chr <- match.arg(menu_marginal_bucket_1L_chr)
+
+  dir.create(out_dir_1L_chr, recursive = TRUE, showWarnings = FALSE)
+  ing_use <- ingested_ls
+  ing_use[["paths_ls"]][["pooled_out_dir_1L"]] <- out_dir_1L_chr
+
+  # 1. Per-cohort grain, perspective, and conflict policy
+  aus_sel_ls <- make_cohort_policy_selection_ls(
+    tb                          = aus_cohort_ls[["classified_tb"]],
+    cohort_label_1L_chr         = "Australia",
+    gt_high_not_ce_1L_lgl       = FALSE,
+    persp_priority_chr          = persp_priority_chr,
+    grain_1L_chr                = grain_1L_chr,
+    conflict_policy_1L_chr      = conflict_policy_1L_chr,
+    conflict_timing_1L_chr      = conflict_timing_1L_chr,
+    algo_verdict_col_1L_chr     = algo_verdict_col_1L_chr,
+    marginal_ce_policy_1L_chr   = marginal_ce_policy_1L_chr,
+    exclude_med_only_arm_1L_lgl = exclude_med_only_arm_1L_lgl
+  )
+  intl_sel_ls <- make_cohort_policy_selection_ls(
+    tb                          = intl_cohort_ls[["classified_tb"]],
+    cohort_label_1L_chr         = "International",
+    gt_high_not_ce_1L_lgl       = TRUE,
+    persp_priority_chr          = persp_priority_chr,
+    grain_1L_chr                = grain_1L_chr,
+    conflict_policy_1L_chr      = conflict_policy_1L_chr,
+    conflict_timing_1L_chr      = conflict_timing_1L_chr,
+    algo_verdict_col_1L_chr     = algo_verdict_col_1L_chr,
+    marginal_ce_policy_1L_chr   = marginal_ce_policy_1L_chr,
+    exclude_med_only_arm_1L_lgl = exclude_med_only_arm_1L_lgl
+  )
+
+  # 2. Apply verdict_source and menu_marginal_bucket (keeping original reviewer column)
+  update_verdict_col_tb <- function(df) {
+    v_chr <- if (identical(verdict_source_1L_chr, "algorithm")) {
+      as.character(df[["CE_Algo_Verdict_Used"]])
+    } else {
+      as.character(df[["CE_Classification_Reviewer"]])
+    }
+    if (identical(menu_marginal_bucket_1L_chr, "uncertain")) {
+      v_chr <- ifelse(!is.na(v_chr) & stringr::str_squish(v_chr) == "Marginally CE", "Uncertain", v_chr)
+    }
+    dplyr::mutate(df, CE_Classification = v_chr)
+  }
+
+  aus_c_ls                    <- aus_cohort_ls
+  aus_c_ls[["classified_tb"]] <- update_verdict_col_tb(aus_sel_ls[["selected_tb"]])
+  intl_c_ls                    <- intl_cohort_ls
+  intl_c_ls[["classified_tb"]] <- update_verdict_col_tb(intl_sel_ls[["selected_tb"]])
+
+  # 3. Reuse make_pooled_ce_analysis_ls() with update_to_filter_intl() in pass-through mode
+  pooled_analysis_ls <- make_pooled_ce_analysis_ls(
+    ingested_ls           = ing_use,
+    cohort_ce_ls          = list(aus = aus_c_ls, intl = intl_c_ls),
+    export_outputs_1L_lgl = FALSE,
+    intl_dedup_ls         = list(
+      normalize_perspective_1L_lgl = FALSE,
+      perspective_priority_chr     = NULL,
+      outcome_priority_chr         = NULL,
+      suppress_unknown_ce_1L_lgl   = FALSE,
+      dedup_group_cols_chr         = NULL,
+      unknown_group_cols_chr       = NULL
+    )
+  )
+
+  source_hq_tb  <- pooled_analysis_ls[["high_quality"]][["pooled_coded_tb"]]
+  expected_hq_n <- aus_sel_ls[["counts_ls"]][["n_final_hq"]] + intl_sel_ls[["counts_ls"]][["n_final_hq"]]
+  stopifnot(nrow(source_hq_tb) == expected_hq_n)
+
+  # 4. Build integrated menu with PF normalization & out-of-scope drops before joins
+  source_hq_clean_tb <- transform_to_clean_menu_tb(source_hq_tb)
+  source_hq_desc_tb  <- add_intervention_descriptions_tb(
+    source_hq_clean_tb,
+    aus_ic_tb  = ing_use[["aus_classifications_tb"]],
+    intl_ic_tb = ing_use[["int_classifications_tb"]]
+  )
+
+  col_map_ls <- list(
+    pf_cat       = get_first_col_chr(source_hq_desc_tb, c("Class_PF_Category", "PF_Category")),
+    intv_type    = get_first_col_chr(source_hq_desc_tb, c("Class_SPT_Code", "Sub_Category")),
+    intervention = get_first_col_chr(source_hq_desc_tb, c("Intervention_Description_Code", "Final_Intervention")),
+    intv_desc    = "Intervention_Description_Clean",
+    disorder     = get_first_col_chr(source_hq_desc_tb, c("Class_Disorder_Code", "Disorder", "Diagnosis")),
+    severity     = get_first_col_chr(source_hq_desc_tb, c("Class_Severity_Code", "Severity")),
+    population   = get_first_col_chr(source_hq_desc_tb, c("Class_Pop_Age_Code", "Population age code", "Class_Population", "Population")),
+    nominated    = get_first_col_chr(source_hq_desc_tb, c("Nominated", "EAG_Nominated", "Nominated_Status"))
+  )
+
+  ce_menu_raw_tb  <- make_intervention_menu_tb(source_hq_desc_tb, col_map_ls, expand_pf_tokens_1L_lgl = TRUE)
+  ce_menu_norm_tb <- ce_menu_raw_tb %>%
+    add_pf_parent_hierarchy_tb(
+      parent_map_tb        = parent_map_tb,
+      drop_excluded_1L_lgl = drop_excluded_pf_cats_1L_lgl
+    ) %>%
+    update_menu_attrs_tb(ce_menu_raw_tb) %>%
+    transform_to_harmonized_ce_menu_tb()
+
+  menu_eff_tb <- add_effectiveness_to_menu_tb(ce_menu_norm_tb, ing_use[["effectiveness_tb"]])
+  menu_nom_tb <- add_nominations_to_menu_tb(
+    menu_eff_tb,
+    ing_use[["nominations_tb"]],
+    exclude_med_neuro_1L_lgl = exclude_med_neuro_1L_lgl
+  )
+
+  # Re-apply hierarchy after nominations so nomination-only out-of-scope / casing variants match
+  excl_ce_chr <- attr(ce_menu_norm_tb, "excluded_pf_cats", exact = TRUE)
+  eag_menu_tb <- menu_nom_tb %>%
+    add_pf_parent_hierarchy_tb(
+      parent_map_tb        = parent_map_tb,
+      drop_excluded_1L_lgl = drop_excluded_pf_cats_1L_lgl
+    )
+  excl_nom_chr <- attr(eag_menu_tb, "excluded_pf_cats", exact = TRUE)
+  eag_menu_tb  <- update_menu_attrs_tb(eag_menu_tb, menu_nom_tb)
+
+  active_codebook_tb <- make_active_menu_codebook_tb(
+    menu_tb           = eag_menu_tb,
+    source_hq_desc_tb = source_hq_desc_tb,
+    col_map_ls        = col_map_ls,
+    codebook_1L_chr   = ing_use[["paths_ls"]][["codebook_1L"]]
+  )
+
+  ref_docx_1L <- file.path(out_dir_1L_chr, "eag_landscape_ref.docx")
+  make_landscape_ref_docx(ref_docx_1L)
+
+  summary_counts_ls <- list(
+    unique_aus_n  = dplyr::coalesce(attr(eag_menu_tb, "unique_aus_total"),  sum(eag_menu_tb[["Aus_Total"]], na.rm = TRUE)),
+    unique_intl_n = dplyr::coalesce(attr(eag_menu_tb, "unique_intl_total"), sum(eag_menu_tb[["Intl_Total"]], na.rm = TRUE)),
+    unique_eff_n  = dplyr::coalesce(attr(eag_menu_tb, "unique_eff_total"),  sum(eag_menu_tb[["Eff_Total"]], na.rm = TRUE)),
+    unique_nom_n  = dplyr::coalesce(attr(eag_menu_tb, "unique_nom_total"),  0L)
+  )
+
+  audit_cols_chr <- intersect(
+    c("Cohort", "Paper_id", "Author_Year", "Final_Intervention", "Final_Comparator",
+      "Perspective", "Quality", "CE_Classification_Reviewer", "CE_Algo_Verdict_Used",
+      "CE_Algo_Allowable_Used", "CE_Review_Status", "Conflict_Type", "Active_Conflict_lgl"),
+    names(aus_sel_ls[["audit_tb"]])
+  )
+
+  list(
+    menu_tb             = eag_menu_tb,
+    codebook_tb         = active_codebook_tb,
+    col_map_ls          = col_map_ls,
+    summary_counts_ls   = summary_counts_ls,
+    report_date_1L      = format(Sys.Date(), "%d %B %Y"),
+    ref_docx_1L         = ref_docx_1L,
+    use_parent_chapters = isTRUE(use_parent_chapters_1L_lgl),
+    policy_ls           = list(
+      persp_priority_chr           = persp_priority_chr,
+      grain_1L_chr                 = grain_1L_chr,
+      verdict_source_1L_chr        = verdict_source_1L_chr,
+      algo_verdict_col_1L_chr      = algo_verdict_col_1L_chr,
+      conflict_policy_1L_chr       = conflict_policy_1L_chr,
+      conflict_timing_1L_chr       = conflict_timing_1L_chr,
+      marginal_ce_policy_1L_chr    = marginal_ce_policy_1L_chr,
+      menu_marginal_bucket_1L_chr  = menu_marginal_bucket_1L_chr,
+      exclude_med_only_arm_1L_lgl  = exclude_med_only_arm_1L_lgl,
+      exclude_med_neuro_1L_lgl     = exclude_med_neuro_1L_lgl,
+      drop_excluded_pf_cats_1L_lgl = drop_excluded_pf_cats_1L_lgl,
+      excluded_pf_cats_chr         = sort(unique(c(excl_ce_chr, excl_nom_chr))),
+      cohort_counts_tb             = dplyr::bind_rows(
+        tibble::as_tibble(aus_sel_ls[["counts_ls"]]),
+        tibble::as_tibble(intl_sel_ls[["counts_ls"]])
+      )
+    ),
+    conflict_audit_tb   = dplyr::bind_rows(
+      dplyr::select(aus_sel_ls[["audit_tb"]], dplyr::all_of(audit_cols_chr)),
+      dplyr::select(intl_sel_ls[["audit_tb"]], dplyr::all_of(audit_cols_chr))
+    ),
+    conflict_dropped_tb = dplyr::bind_rows(
+      dplyr::select(aus_sel_ls[["dropped_tb"]], dplyr::all_of(audit_cols_chr)),
+      dplyr::select(intl_sel_ls[["dropped_tb"]], dplyr::all_of(audit_cols_chr))
+    )
+  )
+}
+
+
 
 #' Build EAG Pipeline File Paths Configuration
 #'
@@ -5330,6 +5655,122 @@ make_intl_qa_audit_ls <- function(intl_summary_tb, pipe_intl_ls, clean_intl_tb, 
     reviewer_agreement_tb = reviewer_agreement_tb,
     non_aud_rows_tb       = non_aud_rows_tb
   )
+}
+
+#' Make landscape flextable for one Intervention Type subsection
+#'
+#' @param sub_tb Subset of `menu_tb` for a single Intervention Type.
+#' @param fn_labels_chr Optional character vector of row footnote labels.
+#' @return A `flextable` object, or `NULL` if `sub_tb` is empty.
+#' @export
+make_intv_type_menu_ft <- function(sub_tb, fn_labels_chr = NULL) {
+  if (is.null(sub_tb) || !is.data.frame(sub_tb) || nrow(sub_tb) == 0L) return(NULL)
+
+  n_rows      <- nrow(sub_tb)
+  cat_raw_chr <- dplyr::coalesce(as.character(sub_tb[["Intervention"]]), "\u2014")
+  if (!is.null(fn_labels_chr) && length(fn_labels_chr) == n_rows) {
+    has_lbl_lgl <- !is.na(fn_labels_chr) & nzchar(trimws(fn_labels_chr))
+    fmt_lbl_chr <- ifelse(
+      grepl("^\\(.*\\)$", trimws(fn_labels_chr)),
+      trimws(fn_labels_chr),
+      paste0("(", trimws(fn_labels_chr), ")")
+    )
+    cat_lbl_chr <- ifelse(has_lbl_lgl, paste(cat_raw_chr, fmt_lbl_chr), cat_raw_chr)
+  } else {
+    cat_lbl_chr <- cat_raw_chr
+  }
+
+  disp_tb <- tibble::tibble(
+    Category           = cat_lbl_chr,
+    Disorder           = dplyr::coalesce(as.character(sub_tb[["Disorder"]]), "\u2014"),
+    Severity           = dplyr::coalesce(as.character(sub_tb[["Severity"]]), "\u2014"),
+    Population         = dplyr::coalesce(as.character(sub_tb[["Population"]]), "\u2014"),
+    Aus_Total          = as.integer(dplyr::coalesce(sub_tb[["Aus_Total"]], 0L)),
+    Aus_CE_Str         = dplyr::coalesce(as.character(sub_tb[["Aus_CE_Str"]]), "\u2014"),
+    Aus_Not_CE_Str     = dplyr::coalesce(as.character(sub_tb[["Aus_Not_CE_Str"]]), "\u2014"),
+    Aus_Unc_Str        = dplyr::coalesce(as.character(sub_tb[["Aus_Unc_Str"]]), "\u2014"),
+    Intl_Total         = as.integer(dplyr::coalesce(sub_tb[["Intl_Total"]], 0L)),
+    Intl_CE_Str        = dplyr::coalesce(as.character(sub_tb[["Intl_CE_Str"]]), "\u2014"),
+    Intl_Not_CE_Str    = dplyr::coalesce(as.character(sub_tb[["Intl_Not_CE_Str"]]), "\u2014"),
+    Intl_Unc_Str       = dplyr::coalesce(as.character(sub_tb[["Intl_Unc_Str"]]), "\u2014"),
+    Eff_Total          = as.integer(dplyr::coalesce(sub_tb[["Eff_Total"]], 0L)),
+    Effective_Overall  = dplyr::coalesce(as.character(sub_tb[["Effective_Overall"]]), "\u2014"),
+    Variation_Features = dplyr::coalesce(as.character(sub_tb[["Variation_Features"]]), "\u2014"),
+    Nominated          = dplyr::coalesce(as.character(sub_tb[["Nominated"]]), "\u2014")
+  )
+
+  col_widths_dbl <- c(
+    1.35, 1.10, 0.75, 0.75,
+    0.38, 0.62, 0.62, 0.62,
+    0.38, 0.62, 0.62, 0.62,
+    0.36, 0.68, 0.85, 0.40
+  )
+
+  ft <- flextable::flextable(disp_tb) %>%
+    flextable::set_header_labels(
+      Category           = "Category",
+      Disorder           = "Disorder",
+      Severity           = "Severity",
+      Population         = "Population",
+      Aus_Total          = "n",
+      Aus_CE_Str         = "CE",
+      Aus_Not_CE_Str     = "Not CE",
+      Aus_Unc_Str        = "Unc.",
+      Intl_Total         = "n",
+      Intl_CE_Str        = "CE",
+      Intl_Not_CE_Str    = "Not CE",
+      Intl_Unc_Str       = "Unc.",
+      Eff_Total          = "n",
+      Effective_Overall  = "Effective",
+      Variation_Features = "Variation by Feature",
+      Nominated          = "Nom."
+    ) %>%
+    flextable::add_header_row(
+      values    = c("Stratum", "Australia (HQ CE)", "International (HQ CE)", "Effectiveness & Nom."),
+      colwidths = c(4L, 4L, 4L, 4L)
+    ) %>%
+    flextable::theme_box() %>%
+    flextable::bg(part = "header", bg = "#1E293B") %>%
+    flextable::color(part = "header", color = "#FFFFFF") %>%
+    flextable::bold(part = "header") %>%
+    flextable::align(j = c(5L:14L, 16L), align = "center", part = "all") %>%
+    flextable::align(j = c(1L:4L, 15L), align = "left", part = "body") %>%
+    flextable::valign(valign = "top", part = "body") %>%
+    flextable::set_table_properties(layout = "fixed")
+
+  for (j in seq_along(col_widths_dbl)) {
+    ft <- flextable::width(ft, j = j, width = col_widths_dbl[j])
+  }
+
+  # Descriptor row shading for strata already assessed in Australia
+  aus_done_idx <- which(dplyr::coalesce(as.logical(sub_tb[["Aus_Already_Assessed"]]), FALSE))
+  if (length(aus_done_idx) > 0L) {
+    ft <- ft %>%
+      flextable::bg(i = aus_done_idx, j = 1L:4L, bg = "#E2E8F0") %>%
+      flextable::color(i = aus_done_idx, j = 1L:4L, color = "#475569")
+  }
+
+  update_ft_cell_style <- function(ft_obj, idx_int, col_1L_int, bg_hex_1L, fg_hex_1L) {
+    if (length(idx_int) == 0L) return(ft_obj)
+    ft_obj %>%
+      flextable::bg(i = idx_int, j = col_1L_int, bg = bg_hex_1L) %>%
+      flextable::color(i = idx_int, j = col_1L_int, color = fg_hex_1L)
+  }
+
+  ft <- update_ft_cell_style(ft, which(dplyr::coalesce(sub_tb[["Aus_CE_N"]],      0L) > 0L), 6L,  "#D1FAE5", "#065F46")
+  ft <- update_ft_cell_style(ft, which(dplyr::coalesce(sub_tb[["Aus_Not_CE_N"]],  0L) > 0L), 7L,  "#FEE2E2", "#991B1B")
+  ft <- update_ft_cell_style(ft, which(dplyr::coalesce(sub_tb[["Aus_Unc_N"]],     0L) > 0L), 8L,  "#FEF3C7", "#92400E")
+  ft <- update_ft_cell_style(ft, which(dplyr::coalesce(sub_tb[["Intl_CE_N"]],     0L) > 0L), 10L, "#D1FAE5", "#065F46")
+  ft <- update_ft_cell_style(ft, which(dplyr::coalesce(sub_tb[["Intl_Not_CE_N"]], 0L) > 0L), 11L, "#FEE2E2", "#991B1B")
+  ft <- update_ft_cell_style(ft, which(dplyr::coalesce(sub_tb[["Intl_Unc_N"]],    0L) > 0L), 12L, "#FEF3C7", "#92400E")
+
+  eff_chr <- stringr::str_squish(dplyr::coalesce(as.character(sub_tb[["Effective_Overall"]]), "\u2014"))
+  ft <- update_ft_cell_style(ft, which(eff_chr == "Yes"),               14L, "#D1FAE5", "#065F46")
+  ft <- update_ft_cell_style(ft, which(eff_chr == "No"),                14L, "#FEE2E2", "#991B1B")
+  ft <- update_ft_cell_style(ft, which(eff_chr == "Uncertain"),         14L, "#FEF3C7", "#92400E")
+  ft <- update_ft_cell_style(ft, which(eff_chr == "Varies by feature"), 14L, "#E0E7FF", "#3730A3")
+
+  ft
 }
 
 #' Build Joined Master and Study Metadata Catalogue
@@ -7407,6 +7848,68 @@ make_paper_metadata_tb <- function(
         ),
       by = "Paper_id"
     )
+}
+
+#' Return canonical Planning Framework parent-chapter mapping table
+make_pf_parent_map_tb <- function() {
+  s1_1L <- "Planning Framework Stream 1: Primary and Specialised Clinical Ambulatory Mental Health Care Services"
+  s2_1L <- "Planning Framework Stream 2: Specialised Mental Health Community Support Services"
+  s3_1L <- "Planning Framework Stream 3: Specialised Bed-Based Mental Health Care Services"
+  s5_1L <- "Planning Framework Stream 5: Mental Health Promotion"
+
+  pf_cat_chr <- c(
+    # Stream 1 (8)
+    "Acute Care Teams",
+    "Care Coordination and Liaison Services",
+    "Clinical Community Treatment Teams",
+    "Consultation Liaison",
+    "Day Programs",
+    "Other Structured / Lifestyle Interventions",
+    "Primary Care",
+    "Structured Psychological Therapies (SPT)",
+    # Stream 2 (4)
+    "Family and Carer Support",
+    "Peer Work",
+    "Sub-Acute Services (Residential)",
+    "Support and Rehabilitation Services",
+    # Stream 3 (5)
+    "Acute Inpatient Services (Hospital)", # Parent_Order corrected from 2 -> 3
+    "Non-Acute Extended Treatment and Rehabilitation Services",
+    "Non-extended acute treatment services (nursing home)",
+    "Sub-Acute Services (Hospital)",
+    "Sub-Acute Services (Step Up / Step Down)",
+    # Stream 5 (2)
+    "Mass Promotion of Help-Seeking Attitudes and Behaviours",
+    "Structured psychoeducation for help-seeking",
+    # Other (2)
+    "Other",
+    "Screen & Guide",
+    # Out of scope (2 spelling variants across CE and nominations sheets)
+    "Medications and procedures (out of scope)",
+    "Medications and Procedures (not in scope)"
+  )
+
+  tibble::tibble(
+    PF_Category = pf_cat_chr,
+    PF_Category_Key = stringr::str_to_lower(stringr::str_squish(pf_cat_chr)),
+    PF_Parent_Category = c(
+      rep(s1_1L, 8L),
+      rep(s2_1L, 4L),
+      rep(s3_1L, 5L),
+      rep(s5_1L, 2L),
+      rep("OTHER", 2L),
+      rep("OUT OF SCOPE", 2L)
+    ),
+    Parent_Order = c(
+      rep(1L, 8L),
+      rep(2L, 4L),
+      rep(3L, 5L),
+      rep(4L, 2L),
+      rep(5L, 2L),
+      rep(NA_integer_, 2L)
+    ),
+    Include_In_Menu = c(rep(TRUE, 21L), FALSE, FALSE)
+  )
 }
 
 #' Build Prevention First Summary Table at Specified Grouping Level

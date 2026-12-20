@@ -126,6 +126,106 @@ add_ce_classifications <- function(
     )
 }
 
+#' Add reviewer-vs-algorithm conflict flags with allowable-set and Marginally CE controls
+#'
+#' @param tb Cohort tibble already processed by `add_official_ce_qa_tb()`.
+#' @param algo_verdict_col_1L_chr Either `"CE_Algo_Fixed"` (default) or `"CE_Classification_Algo"`.
+#' @param marginal_ce_policy_1L_chr `"strict"` treats `CE` vs `Marginally CE` (including
+#'   reviewer `CE` against `"Marginally CE; Uncertain"`) as an active conflict;
+#'   `"compatible"` treats `CE` and `Marginally CE` as equivalent for conflict checks.
+#' @return `tb` with reviewer, algorithm, allowable-set, and conflict flag columns added.
+#' @export
+add_ce_conflict_flags_tb <- function(
+    tb,
+    algo_verdict_col_1L_chr   = c("CE_Algo_Fixed", "CE_Classification_Algo"),
+    marginal_ce_policy_1L_chr = c("strict", "compatible")
+) {
+  algo_verdict_col_1L_chr   <- match.arg(algo_verdict_col_1L_chr)
+  marginal_ce_policy_1L_chr <- match.arg(marginal_ce_policy_1L_chr)
+
+  if (!algo_verdict_col_1L_chr %in% names(tb)) {
+    stop("Column `", algo_verdict_col_1L_chr, "` not found. Run `add_official_ce_qa_tb()` first.", call. = FALSE)
+  }
+
+  rev_raw_chr   <- as.character(tb[["CE_Classification"]])
+  algo_raw_chr  <- as.character(tb[[algo_verdict_col_1L_chr]])
+  use_allow_lgl <- identical(algo_verdict_col_1L_chr, "CE_Algo_Fixed") && ("CE_Algo_Allowable" %in% names(tb))
+  allow_raw_chr <- if (use_allow_lgl) as.character(tb[["CE_Algo_Allowable"]]) else rep(NA_character_, nrow(tb))
+
+  rev_n_chr  <- transform_to_norm_ce_verdict_chr(rev_raw_chr)
+  algo_n_chr <- transform_to_norm_ce_verdict_chr(algo_raw_chr)
+
+  conflict_type_chr <- character(nrow(tb))
+  active_lgl        <- logical(nrow(tb))
+
+  for (i in seq_len(nrow(tb))) {
+    rn_1L <- rev_n_chr[i]
+    an_1L <- algo_n_chr[i]
+    aw_1L <- allow_raw_chr[i]
+
+    if (is.na(rn_1L) || is.na(an_1L)) {
+      conflict_type_chr[i] <- "Missing / not scored"
+      active_lgl[i]        <- FALSE
+    } else if (identical(an_1L, "Judgement_Call") || identical(rn_1L, "Judgement_Call")) {
+      conflict_type_chr[i] <- "Judgement call"
+      active_lgl[i]        <- FALSE
+    } else if (identical(rn_1L, an_1L)) {
+      conflict_type_chr[i] <- "Agreed"
+      active_lgl[i]        <- FALSE
+    } else if (!is.na(aw_1L) && nzchar(trimws(aw_1L))) {
+      allow_vec_chr <- unique(transform_to_norm_ce_verdict_chr(trimws(strsplit(aw_1L, ";", fixed = TRUE)[[1L]])))
+      allow_vec_chr <- allow_vec_chr[!is.na(allow_vec_chr)]
+      if (identical(marginal_ce_policy_1L_chr, "compatible") &&
+          any(c("CE", "Marginally CE") %in% allow_vec_chr)) {
+        allow_eff_chr <- unique(c(allow_vec_chr, "CE", "Marginally CE"))
+      } else {
+        allow_eff_chr <- allow_vec_chr
+      }
+      if (rn_1L %in% allow_eff_chr) {
+        conflict_type_chr[i] <- if (rn_1L %in% allow_vec_chr) {
+          "Within allowable set"
+        } else {
+          "Within allowable set (marginal compatible)"
+        }
+        active_lgl[i] <- FALSE
+      } else {
+        conflict_type_chr[i] <- "Outside constrained allowable set"
+        active_lgl[i]        <- TRUE
+      }
+    } else if (identical(an_1L, "Uncertain")) {
+      conflict_type_chr[i] <- "Algo Uncertain (unconstrained)"
+      active_lgl[i]        <- FALSE
+    } else if (all(c(rn_1L, an_1L) %in% c("CE", "Marginally CE"))) {
+      if (identical(marginal_ce_policy_1L_chr, "compatible")) {
+        conflict_type_chr[i] <- "Marginal boundary (compatible)"
+        active_lgl[i]        <- FALSE
+      } else {
+        conflict_type_chr[i] <- "Marginal boundary (strict conflict)"
+        active_lgl[i]        <- TRUE
+      }
+    } else if ((rn_1L %in% c("CE", "Marginally CE") && identical(an_1L, "Not CE")) ||
+               (identical(rn_1L, "Not CE") && an_1L %in% c("CE", "Marginally CE"))) {
+      conflict_type_chr[i] <- "Direct opposition"
+      active_lgl[i]        <- TRUE
+    } else if (identical(rn_1L, "Uncertain") && an_1L %in% c("CE", "Marginally CE", "Not CE")) {
+      conflict_type_chr[i] <- "Reviewer Uncertain vs Definitive Algo"
+      active_lgl[i]        <- TRUE
+    } else {
+      conflict_type_chr[i] <- "Other mismatch"
+      active_lgl[i]        <- TRUE
+    }
+  }
+
+  dplyr::mutate(
+    tb,
+    CE_Classification_Reviewer = rev_raw_chr,
+    CE_Algo_Verdict_Used       = algo_raw_chr,
+    CE_Algo_Allowable_Used     = allow_raw_chr,
+    Conflict_Type              = conflict_type_chr,
+    Active_Conflict_lgl        = active_lgl
+  )
+}
+
 #' Tag row-level EE types and mutually-exclusive keep flags per comparison
 #' @param tb Classified cohort tibble containing `Statistic_Type`, `Outcome_Measure`, and `Final_Result_Text`.
 #' @param ee_exclusive_chr Character vector of EE types where at most one may remain per comparison.
@@ -1263,11 +1363,12 @@ add_official_ce_qa_tb <- function(tb,
 
   dplyr::mutate(
     tb,
-    CE_Algo_Fixed    = off_chr,
-    CE_Why_Flagged   = paste0(why_base, warn_add),
-    CE_Review_Status = status_chr,
-    Range_In_CI_lgl  = range_in_ci_lgl,
-    Prob_Missed_lgl  = prob_missed_lgl
+    CE_Algo_Fixed     = off_chr,
+    CE_Algo_Allowable = allow_chr,
+    CE_Why_Flagged    = paste0(why_base, warn_add),
+    CE_Review_Status  = status_chr,
+    Range_In_CI_lgl   = range_in_ci_lgl,
+    Prob_Missed_lgl   = prob_missed_lgl
   )
 }
 
@@ -1287,6 +1388,58 @@ add_optional_prio_col_tb <- function(out_tb, src_tb, prio_subset_lbl_1L_chr = NU
   }
   out_tb
 }
+
+#' Canonicalize PF_Category (merging casing variants) and attach parent chapters
+add_pf_parent_hierarchy_tb <- function(
+    tb,
+    parent_map_tb = make_pf_parent_map_tb(),
+    drop_excluded_1L_lgl = TRUE
+) {
+  stopifnot("PF_Category" %in% names(tb))
+
+  join_tb <- parent_map_tb %>%
+    dplyr::select(
+      "PF_Category_Key",
+      .PF_Category_Canon = "PF_Category",
+      "PF_Parent_Category",
+      "Parent_Order",
+      "Include_In_Menu"
+    )
+
+  out_tb <- tb %>%
+    dplyr::select(-dplyr::any_of(c("PF_Parent_Category", "Parent_Order", "Include_In_Menu"))) %>%
+    dplyr::mutate(
+      PF_Category_Key = stringr::str_to_lower(stringr::str_squish(as.character(.data[["PF_Category"]])))
+    ) %>%
+    dplyr::left_join(join_tb, by = "PF_Category_Key")
+
+  unmapped_chr <- sort(unique(out_tb[["PF_Category"]][is.na(out_tb[["PF_Parent_Category"]])]))
+  if (length(unmapped_chr) > 0L) {
+    warning(
+      "Unmapped PF_Category value(s) routed to 'OTHER': ",
+      paste(unmapped_chr, collapse = "; "),
+      call. = FALSE
+    )
+  }
+
+  out_tb <- out_tb %>%
+    dplyr::mutate(
+      PF_Category = dplyr::coalesce(.data[[".PF_Category_Canon"]], stringr::str_squish(as.character(.data[["PF_Category"]]))),
+      PF_Parent_Category = dplyr::coalesce(.data[["PF_Parent_Category"]], "OTHER"),
+      Parent_Order = dplyr::coalesce(.data[["Parent_Order"]], 5L),
+      Include_In_Menu = dplyr::coalesce(.data[["Include_In_Menu"]], TRUE)
+    ) %>%
+    dplyr::select(-dplyr::any_of(c("PF_Category_Key", ".PF_Category_Canon")))
+
+  excluded_chr <- character(0)
+  if (isTRUE(drop_excluded_1L_lgl)) {
+    excluded_chr <- sort(unique(out_tb[["PF_Category"]][!out_tb[["Include_In_Menu"]]]))
+    out_tb <- dplyr::filter(out_tb, .data[["Include_In_Menu"]])
+  }
+  attr(out_tb, "excluded_pf_cats") <- excluded_chr
+  out_tb
+}
+
 
 #' Prepend a Prefix String Unless Already Present
 #'

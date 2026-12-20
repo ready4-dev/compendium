@@ -316,6 +316,23 @@ update_master_with_passthrough_meta <- function(
   out_tb
 }
 
+#' Update menu tibble with preserved pipeline metadata attributes
+#'
+#' @param dst_tb Destination menu tibble.
+#' @param src_tb Source menu tibble carrying metadata attributes.
+#' @return `dst_tb` with matching metadata attributes restored from `src_tb`.
+#' @keywords internal
+update_menu_attrs_tb <- function(dst_tb, src_tb) {
+  for (anm_1L_chr in c(
+    "unique_aus_total", "unique_intl_total", "expanded_pf_cats",
+    "unique_eff_total", "unique_nom_total"
+  )) {
+    val <- attr(src_tb, anm_1L_chr, exact = TRUE)
+    if (!is.null(val)) attr(dst_tb, anm_1L_chr) <- val
+  }
+  dst_tb
+}
+
 #' Filter and Prepare Value Catalogue Rows by Perspective, Completeness, and QA
 #'
 #' Applies perspective priority filtering (`Healthcare` > `Payer` > `Societal`),

@@ -428,6 +428,39 @@ write_rds_bundle <- function(obj_ls, rds_path_1L) {
   invisible(rds_path_1L)
 }
 
+#' Write footnote listing included services and supports beneath a subsection table
+#'
+#' @param sub_tb Subset of `menu_tb` for a single Intervention Type.
+#' @param fn_labels_chr Character vector of row footnote labels.
+#' @return Invisibly returns `NULL`.
+#' @export
+write_row_interventions_note <- function(sub_tb, fn_labels_chr) {
+  valid_idx <- which(!is.na(fn_labels_chr) & nzchar(trimws(fn_labels_chr)))
+  if (length(valid_idx) == 0L) return(invisible(NULL))
+
+  entries_chr <- vapply(valid_idx, function(i) {
+    raw_lbl_1L <- trimws(as.character(fn_labels_chr[i]))
+    tag_1L     <- if (grepl("^\\(.*\\)$", raw_lbl_1L)) raw_lbl_1L else paste0("(", raw_lbl_1L, ")")
+    desc_1L    <- as.character(sub_tb[["Specific_Interventions"]][i])
+    parts_chr  <- trimws(unlist(strsplit(desc_1L, "||", fixed = TRUE)))
+    parts_chr  <- gsub("[\r\n]+", " ", parts_chr)
+    parts_chr  <- unique(parts_chr[nzchar(parts_chr) & !parts_chr %in% c("\u2014", "-", "NA")])
+    if (length(parts_chr) == 0L) return(NA_character_)
+    sprintf("%s %s", tag_1L, paste(parts_chr, collapse = "; "))
+  }, character(1L))
+
+  entries_chr <- entries_chr[!is.na(entries_chr)]
+  if (length(entries_chr) == 0L) return(invisible(NULL))
+
+  cat(sprintf(
+    "\n\n*Note \u2014 Included services and supports:* %s\n\n",
+    paste(entries_chr, collapse = " | ")
+  ))
+  invisible(NULL)
+}
+
+
+
 #' Save a Self-Contained HTML Widget Safely Across Nested Paths
 #'
 #' Writes via a temporary `.html` file before copying to `file_path_1L` so

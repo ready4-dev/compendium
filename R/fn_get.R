@@ -2071,6 +2071,51 @@ get_intervention_category_components <- function(intervention_category_chr) {
   )
 }
 
+#' Get formatted subsection heading for an Intervention Type code
+#'
+#' @param itype_1L Scalar Intervention Type code.
+#' @param cb_tb Optional active codebook tibble with `Domain`, `Code`, and `Label`.
+#' @return Scalar character subsection heading.
+#' @export
+get_intv_type_heading_chr <- function(itype_1L, cb_tb = NULL) {
+  code_1L <- stringr::str_squish(dplyr::coalesce(as.character(itype_1L), "Unspecified"))
+  if (!nzchar(code_1L)) code_1L <- "Unspecified"
+  if (is.null(cb_tb) || !is.data.frame(cb_tb) || nrow(cb_tb) == 0L) return(code_1L)
+
+  transform_code_key_chr <- function(x) {
+    stringr::str_to_upper(
+      stringr::str_replace_all(stringr::str_squish(as.character(x)), "[-_]+", " ")
+    )
+  }
+
+  it_cb <- cb_tb[cb_tb[["Domain"]] == "Intervention Type", , drop = FALSE]
+  if (nrow(it_cb) == 0L) it_cb <- cb_tb
+
+  cb_keys_chr <- transform_code_key_chr(it_cb[["Code"]])
+  cb_lbls_chr <- stringr::str_squish(as.character(it_cb[["Label"]]))
+  ok_lbl_lgl  <- !is.na(cb_lbls_chr) &
+    nzchar(cb_lbls_chr) &
+    !grepl("^(\u2014|-|Definition not found)", cb_lbls_chr, ignore.case = TRUE)
+
+  hit_int <- which(cb_keys_chr == transform_code_key_chr(code_1L) & ok_lbl_lgl)
+  if (length(hit_int) > 0L) {
+    return(sprintf("%s \u2014 %s", code_1L, cb_lbls_chr[hit_int[1L]]))
+  }
+
+  if (grepl("\\|", code_1L)) {
+    toks_chr <- stringr::str_squish(unlist(strsplit(code_1L, "\\|")))
+    toks_chr <- toks_chr[nzchar(toks_chr)]
+    if (length(toks_chr) > 1L) {
+      mapped_chr <- vapply(toks_chr, function(tk_1L) {
+        h_int <- which(cb_keys_chr == transform_code_key_chr(tk_1L) & ok_lbl_lgl)
+        if (length(h_int) > 0L) sprintf("%s (%s)", tk_1L, cb_lbls_chr[h_int[1L]]) else tk_1L
+      }, character(1L))
+      return(paste(mapped_chr, collapse = " + "))
+    }
+  }
+  code_1L
+}
+
 #' Extract Sorted Unique Menu Tokens With Mixed Prefixes Stripped
 #'
 #' @param vec Vector coercible to character containing delimited menu tokens.

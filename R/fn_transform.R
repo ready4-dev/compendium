@@ -2811,6 +2811,25 @@ transform_to_harmonized_ce_menu_tb <- function(ce_tb) {
   out_tb
 }
 
+#' Transform CE verdict strings to normalized category labels
+#'
+#' @param verdict_chr Character vector of raw cost-effectiveness verdicts.
+#' @return Character vector of normalized verdict labels.
+#' @keywords internal
+transform_to_norm_ce_verdict_chr <- function(verdict_chr) {
+  s_chr <- stringr::str_squish(as.character(verdict_chr))
+  dplyr::case_when(
+    is.na(s_chr) | !nzchar(s_chr) ~ NA_character_,
+    grepl("read paper and make judgement call", s_chr, ignore.case = TRUE) |
+      grepl("^roi\\s*>\\s*1.*judgement", s_chr, ignore.case = TRUE) ~ "Judgement_Call",
+    s_chr == "Marginally CE" ~ "Marginally CE",
+    grepl("^CE(\\s|$|\\()", s_chr) ~ "CE",
+    grepl("^Not CE(\\s|$|\\()", s_chr) ~ "Not CE",
+    grepl("uncertain", s_chr, ignore.case = TRUE) ~ "Uncertain",
+    TRUE ~ s_chr
+  )
+}
+
 #' Normalize Intervention Subtype / SPT Token Strings
 #'
 #' Collapses placeholder values to `"General / Unspecified"`, maps `"Mixed:"`
