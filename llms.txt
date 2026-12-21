@@ -12,6 +12,9 @@ columns.
 - [`add_ce_classifications()`](https://ready4-dev.github.io/compendium/reference/add_ce_classifications.md)
   : Classify Cost-Effectiveness Evaluation Rows Using Multi-Section
   Decision Rules
+- [`add_ce_conflict_flags_tb()`](https://ready4-dev.github.io/compendium/reference/add_ce_conflict_flags_tb.md)
+  : Add reviewer-vs-algorithm conflict flags with allowable-set and
+  Marginally CE controls
 - [`add_ee_type_cols()`](https://ready4-dev.github.io/compendium/reference/add_ee_type_cols.md)
   : Tag row-level EE types and mutually-exclusive keep flags per
   comparison
@@ -28,6 +31,9 @@ columns.
 - [`add_official_ce_qa_tb()`](https://ready4-dev.github.io/compendium/reference/add_official_ce_qa_tb.md)
   : Add automated CE verdict QA and plain-English reviewer explanations
   (fully parameterised)
+- [`add_pf_parent_hierarchy_tb()`](https://ready4-dev.github.io/compendium/reference/add_pf_parent_hierarchy_tb.md)
+  : Canonicalize PF_Category (merging casing variants) and attach parent
+  chapters
 - [`add_prefix_text()`](https://ready4-dev.github.io/compendium/reference/add_prefix_text.md)
   : Prepend a Prefix String Unless Already Present
 - [`add_record_tier_flags_tb()`](https://ready4-dev.github.io/compendium/reference/add_record_tier_flags_tb.md)
@@ -137,6 +143,8 @@ currencies.
 - [`get_intervention_category_components()`](https://ready4-dev.github.io/compendium/reference/get_intervention_category_components.md)
   : Split an Intervention Category Label Into Category and Parenthetical
   Subcategory
+- [`get_intv_type_heading_chr()`](https://ready4-dev.github.io/compendium/reference/get_intv_type_heading_chr.md)
+  : Get formatted subsection heading for an Intervention Type code
 - [`get_menu_tokens_chr()`](https://ready4-dev.github.io/compendium/reference/get_menu_tokens_chr.md)
   : Extract Sorted Unique Menu Tokens With Mixed Prefixes Stripped
 - [`get_metric_uncertainty_bounds()`](https://ready4-dev.github.io/compendium/reference/get_metric_uncertainty_bounds.md)
@@ -303,6 +311,10 @@ DT widgets.
 - [`make_eag_menu_bundle_ls()`](https://ready4-dev.github.io/compendium/reference/make_eag_menu_bundle_ls.md)
   : Build Evidence Advisory Group Menu Bundle
 
+- [`make_eag_menu_policy_bundle_ls()`](https://ready4-dev.github.io/compendium/reference/make_eag_menu_policy_bundle_ls.md)
+  : Make policy-controlled EAG Intervention Menu bundle from locked
+  cohorts
+
 - [`make_eag_pipeline_paths_ls()`](https://ready4-dev.github.io/compendium/reference/make_eag_pipeline_paths_ls.md)
   : Build EAG Pipeline File Paths Configuration
 
@@ -312,6 +324,10 @@ DT widgets.
 
 - [`make_effectiveness_dist_tb()`](https://ready4-dev.github.io/compendium/reference/make_effectiveness_dist_tb.md)
   : Build Effectiveness Distribution Summary Table
+
+- [`make_embed_ref_docx()`](https://ready4-dev.github.io/compendium/reference/make_embed_ref_docx.md)
+  : Make landscape reference docx inheriting styles from an existing
+  Word document
 
 - [`make_export_catalogue_tb()`](https://ready4-dev.github.io/compendium/reference/make_export_catalogue_tb.md)
   : Build Export Catalogue Table
@@ -370,6 +386,9 @@ DT widgets.
 
 - [`make_intl_qa_audit_ls()`](https://ready4-dev.github.io/compendium/reference/make_intl_qa_audit_ls.md)
   : Run International Cohort QA Audit
+
+- [`make_intv_type_menu_ft()`](https://ready4-dev.github.io/compendium/reference/make_intv_type_menu_ft.md)
+  : Make landscape flextable for one Intervention Type subsection
 
 - [`make_joined_catalogue_tb()`](https://ready4-dev.github.io/compendium/reference/make_joined_catalogue_tb.md)
   : Build Joined Master and Study Metadata Catalogue
@@ -431,6 +450,12 @@ DT widgets.
 
 - [`make_paper_metadata_tb()`](https://ready4-dev.github.io/compendium/reference/make_paper_metadata_tb.md)
   : Build Deduplicated Paper-Level Metadata Table
+
+- [`make_parent_chapter_summary_tb()`](https://ready4-dev.github.io/compendium/reference/make_parent_chapter_summary_tb.md)
+  : Make deduplicated parent-chapter CE comparison counts
+
+- [`make_pf_parent_map_tb()`](https://ready4-dev.github.io/compendium/reference/make_pf_parent_map_tb.md)
+  : Return canonical Planning Framework parent-chapter mapping table
 
 - [`make_pf_summary_level_tb()`](https://ready4-dev.github.io/compendium/reference/make_pf_summary_level_tb.md)
   : Build Prevention First Summary Table at Specified Grouping Level
@@ -520,6 +545,10 @@ DT widgets.
 
 - [`make_summary_of_extra_col()`](https://ready4-dev.github.io/compendium/reference/make_summary_of_extra_col.md)
   : Summarise Unique Values in an Auxiliary Vector
+
+- [`make_table_caption_ooxml_chr()`](https://ready4-dev.github.io/compendium/reference/make_table_caption_ooxml_chr.md)
+  : Build a Word OOXML paragraph with a cached, auto-numbered SEQ Table
+  caption
 
 - [`make_tier_filter_bar_html()`](https://ready4-dev.github.io/compendium/reference/make_tier_filter_bar_html.md)
   : Make 4-tier record-set filter bar synced to a DataTables widget
@@ -835,6 +864,9 @@ application.
 
 Functions that enrich, filter, and harmonise input and catalogue tables.
 
+- [`update_docx_page_orientation()`](https://ready4-dev.github.io/compendium/reference/update_docx_page_orientation.md)
+  : Force page size, orientation, and margins in every sectPr of a .docx
+  file
 - [`update_input_data_ls()`](https://ready4-dev.github.io/compendium/reference/update_input_data_ls.md)
   : Apply Schema Aliases and Row Identifiers to Raw Input Sheets
 - [`update_intl_raw_ls()`](https://ready4-dev.github.io/compendium/reference/update_intl_raw_ls.md)
@@ -842,6 +874,8 @@ Functions that enrich, filter, and harmonise input and catalogue tables.
   Extraction
 - [`update_master_with_passthrough_meta()`](https://ready4-dev.github.io/compendium/reference/update_master_with_passthrough_meta.md)
   : Attach Unambiguous Passthrough Metadata Columns to the Master Table
+- [`update_menu_ft_caption()`](https://ready4-dev.github.io/compendium/reference/update_menu_ft_caption.md)
+  : Update flextable with a Word SEQ Table auto-numbered caption
 - [`update_to_clean_filtered_catalogue_tb()`](https://ready4-dev.github.io/compendium/reference/update_to_clean_filtered_catalogue_tb.md)
   : Filter and Prepare Value Catalogue Rows by Perspective,
   Completeness, and QA
@@ -900,6 +934,8 @@ menus.
   : Write Classified Value Catalogue CSV, RDS, and Summary CSV Files
 - [`write_eag_intervention_menu()`](https://ready4-dev.github.io/compendium/reference/write_eag_intervention_menu.md)
   : Render EAG Intervention Menu Reports in PDF, Word, and HTML Formats
+- [`write_eag_menu_embed_docx()`](https://ready4-dev.github.io/compendium/reference/write_eag_menu_embed_docx.md)
+  : Write embeddable Word document shifted to match a parent report
 - [`write_hq_inter_divergence_html()`](https://ready4-dev.github.io/compendium/reference/write_hq_inter_divergence_html.md)
   : Write High-Quality Intervention Divergence HTML Report
 - [`write_named_csv_ls()`](https://ready4-dev.github.io/compendium/reference/write_named_csv_ls.md)
@@ -910,6 +946,9 @@ menus.
 - [`write_rds_bundle()`](https://ready4-dev.github.io/compendium/reference/write_rds_bundle.md)
   : Save an R Object Bundle to RDS Creating Parent Directories
   Automatically
+- [`write_row_interventions_note()`](https://ready4-dev.github.io/compendium/reference/write_row_interventions_note.md)
+  : Write footnote listing included services and supports beneath a
+  subsection table
 - [`write_validation_report_html()`](https://ready4-dev.github.io/compendium/reference/write_validation_report_html.md)
   : Build and export one standalone HTML validation report
   (library-ready entry point)

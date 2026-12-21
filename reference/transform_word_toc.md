@@ -8,7 +8,12 @@ front-matter cover block, and overwrites `docx_1L`.
 ## Usage
 
 ``` r
-transform_word_toc(docx_1L, date_str_1L, font_1L = "Arial")
+transform_word_toc(
+  docx_1L,
+  date_str_1L,
+  font_1L = "Arial",
+  toc_level_1L_int = 2L
+)
 ```
 
 ## Arguments
@@ -26,6 +31,10 @@ transform_word_toc(docx_1L, date_str_1L, font_1L = "Arial")
 
   Font family name for the `"Table of Contents"` heading (default
   `"Arial"`).
+
+- toc_level_1L_int:
+
+  Heading level to use in table of contents.
 
 ## Value
 
