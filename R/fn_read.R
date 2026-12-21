@@ -104,3 +104,129 @@ read_eag_inputs_ls <- function(
     ingest_audit_ls        = ingest_audit_ls
   )
 }
+
+#' Read Full-Detail Effectiveness Evidence Mapped to PF Hierarchy
+#'
+#' Reads both effectiveness review sheets without dropping study-level columns,
+#' harmonizes Planning Framework (PF) categories via
+#' `transform_to_harmonize_pf_taxonomy()`, explodes multi-PF rows while tracking
+#' unique source rows (`.eff_row_id`), and attaches the 5-chapter PF hierarchy.
+#'
+#' @param eff_xlsx_1L Path to the effectiveness Excel workbook
+#'   (e.g., `ingested_ls[["paths_ls"]][["effectiveness_1L"]]`).
+#' @param eff_cochrane_sheet_1L Sheet name for Cochrane/Orygen evidence.
+#' @param eff_aps_sheet_1L Sheet name for APS Review evidence.
+#' @param drop_excluded_1L_lgl Logical; passed to `add_pf_parent_hierarchy_tb()`.
+#' @return A list with `eff_long_tb`, `eff_raw_n_1L_int`, and `parent_summary_tb`.
+#' @export
+read_effectiveness_detail_ls <- function(
+    eff_xlsx_1L,
+    eff_cochrane_sheet_1L = "Cochrane + Orygen Evidence",
+    eff_aps_sheet_1L      = "APS Review (2024)",
+    drop_excluded_1L_lgl  = TRUE
+) {
+  stopifnot(file.exists(eff_xlsx_1L))
+
+  norm_hdr_chr <- function(x) {
+    stringr::str_to_lower(stringr::str_squish(gsub("[\r\n]+", " ", x)))
+  }
+
+  pick_col_chr <- function(df, candidates_chr) {
+    nm_norm <- norm_hdr_chr(names(df))
+    for (cand in candidates_chr) {
+      idx <- which(nm_norm == norm_hdr_chr(cand))
+      if (length(idx) > 0L) {
+        return(stringr::str_squish(dplyr::coalesce(as.character(df[[idx[1L]]]), "")))
+      }
+    }
+    rep("", nrow(df))
+  }
+
+  standardize_sheet_tb <- function(sheet_1L) {
+    raw_tb <- readxl::read_xlsx(eff_xlsx_1L, sheet = sheet_1L, col_types = "text")
+    raw_tb <- dplyr::filter(raw_tb, dplyr::if_any(dplyr::everything(), ~ !is.na(.x) & nzchar(trimws(.x))))
+
+    tibble::tibble(
+      Source_Sheet        = sheet_1L,
+      Paper_ID            = pick_col_chr(raw_tb, c("paper_id", "Study ID")),
+      PF_Category_Raw     = pick_col_chr(raw_tb, c(
+        "PF category",
+        "PF Category: Structured Psychological Therapies (SPT)",
+        "PF Category"
+      )),
+      Lead_Author_Year    = pick_col_chr(raw_tb, c(
+        "Lead author, Year", "Lead author / Year", "Author, Year", "Author / Year", "Citation"
+      )),
+      Source_Of_Evidence  = pick_col_chr(raw_tb, c("Source of evidence")),
+      Intervention_Desc   = pick_col_chr(raw_tb, c("Intervention description")),
+      SPT_Code            = pick_col_chr(raw_tb, c("SPT code")),
+      Number_Of_Studies   = pick_col_chr(raw_tb, c("Number of studies (+ types)", "Number of studies")),
+      Australian_Studies  = pick_col_chr(raw_tb, c("Any from Australia?", "Australian studies")),
+      Setting_Context     = pick_col_chr(raw_tb, c("Setting or context", "Setting / Context", "Setting")),
+      Format_A            = pick_col_chr(raw_tb, c("Format A - delivery modality", "Format A \u2013 delivery modality")),
+      Format_B            = pick_col_chr(raw_tb, c("Format B - delivery arrangement", "Format B \u2013 delivery arrangement")),
+      Pop_Age_Code        = pick_col_chr(raw_tb, c("Population age code")),
+      Pop_Other_Code      = pick_col_chr(raw_tb, c("Population other code")),
+      Severity_Code       = pick_col_chr(raw_tb, c("Severity code")),
+      Disorder_Code       = pick_col_chr(raw_tb, c("Disorder code")),
+      Deliverer           = pick_col_chr(raw_tb, c("Intervention deliverer")),
+      Key_Findings        = pick_col_chr(raw_tb, c("Key findings")),
+      Effective_Raw       = pick_col_chr(raw_tb, c("Effective", "Effective?")),
+      Quality_Of_Evidence = pick_col_chr(raw_tb, c("Quality", "Quality of evidence", "Level of evidence"))
+    )
+  }
+
+  eff_all_tb <- dplyr::bind_rows(
+    standardize_sheet_tb(eff_cochrane_sheet_1L),
+    standardize_sheet_tb(eff_aps_sheet_1L)
+  ) %>%
+    dplyr::mutate(
+      .eff_row_id        = dplyr::row_number(),
+      Source_Of_Evidence = dplyr::if_else(nzchar(.data[["Source_Of_Evidence"]]), .data[["Source_Of_Evidence"]], .data[["Source_Sheet"]]),
+      Format_B           = stringr::str_replace_all(.data[["Format_B"]], c(
+        "Indiviudal"          = "Individual",
+        ", Group\\b"          = ", group",
+        ", combo\\b"          = ", combined"
+      )),
+      Effective = dplyr::case_when(
+        stringr::str_to_lower(.data[["Effective_Raw"]]) == "yes"       ~ "Yes",
+        stringr::str_to_lower(.data[["Effective_Raw"]]) == "no"        ~ "No",
+        stringr::str_to_lower(.data[["Effective_Raw"]]) == "uncertain" ~ "Uncertain",
+        TRUE                                                           ~ .data[["Effective_Raw"]]
+      ),
+      Class_PF_Category = dplyr::if_else(
+        stringr::str_to_lower(.data[["PF_Category_Raw"]]) == "care coordination and liaison consultation",
+        "Care Coordination and Liaison Services | Consultation Liaison",
+        .data[["PF_Category_Raw"]]
+      ),
+      Class_SPT_Code    = .data[["SPT_Code"]]
+    ) %>%
+    transform_to_harmonize_pf_taxonomy() %>%
+    dplyr::mutate(
+      PF_Category = dplyr::coalesce(dplyr::na_if(.data[["Class_PF_Category"]], ""), "Other"),
+      SPT_Code    = dplyr::coalesce(.data[["Class_SPT_Code"]], "")
+    ) %>%
+    dplyr::select(-dplyr::any_of(c("Class_PF_Category", "Class_SPT_Code", "Effective_Raw")))
+
+  eff_long_tb <- eff_all_tb %>%
+    tidyr::separate_rows("PF_Category", sep = "\\s*\\|\\s*") %>%
+    dplyr::mutate(PF_Category = dplyr::coalesce(dplyr::na_if(stringr::str_squish(.data[["PF_Category"]]), ""), "Other")) %>%
+    add_pf_parent_hierarchy_tb(drop_excluded_1L_lgl = drop_excluded_1L_lgl)
+
+  parent_summary_tb <- eff_long_tb %>%
+    dplyr::group_by(.data[["PF_Parent_Category"]]) %>%
+    dplyr::summarise(
+      Unique_Rows_N = dplyr::n_distinct(.data[[".eff_row_id"]]),
+      Sum_Sub_N     = dplyr::n(),
+      Unique_Yes_N  = dplyr::n_distinct(.data[[".eff_row_id"]][.data[["Effective"]] == "Yes"]),
+      Unique_No_N   = dplyr::n_distinct(.data[[".eff_row_id"]][.data[["Effective"]] == "No"]),
+      Unique_Unc_N  = dplyr::n_distinct(.data[[".eff_row_id"]][grepl("uncertain", .data[["Effective"]], ignore.case = TRUE)]),
+      .groups       = "drop"
+    )
+
+  list(
+    eff_long_tb       = eff_long_tb,
+    eff_raw_n_1L_int  = nrow(eff_all_tb),
+    parent_summary_tb = parent_summary_tb
+  )
+}

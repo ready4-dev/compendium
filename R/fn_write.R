@@ -117,6 +117,184 @@ write_eag_intervention_menu <- function(
   invisible(out_dir_1L)
 }
 
+#' Write embeddable Word document shifted to match a parent report
+#'
+#' Reuses a saved `04_eag_menu_bundle_ls.rds` without rebuilding data, applies
+#' Pandoc heading shifting, clones styles from `target_docx_1L`, and omits cover
+#' metadata and TOC so the file drops directly into an existing Word report.
+#'
+#' @export
+write_eag_menu_embed_docx <- function(
+    bundle_rds_1L,
+    rmd_template_1L,
+    target_docx_1L,
+    out_dir_1L,
+    out_file_1L                 = "eag_intervention_menu_embed.docx",
+    heading_shift_1L_int        = 2L,
+    include_heading_nums_1L_lgl = TRUE,
+    section_prefix_1L_chr       = "1.4",
+    number_intv_headings_1L_lgl = TRUE,
+    caption_style_1L_chr        = "Caption",
+    table_pre_label_1L_chr      = "Table ",
+    table_chapter_tnd_1L_int    = 1L,
+    table_chapter_tns_1L_chr    = "-",
+    table_font_1L_chr           = "Arial Narrow",
+    table_font_size_dbl         = 8,
+    table_header_bg_1L_chr      = "#00384E",
+    landscape_1L_lgl            = TRUE
+) {
+  stopifnot(file.exists(bundle_rds_1L), file.exists(rmd_template_1L), file.exists(target_docx_1L))
+  dir.create(out_dir_1L, recursive = TRUE, showWarnings = FALSE)
+
+  ref_docx_1L <- file.path(out_dir_1L, "eag_embed_ref.docx")
+  make_embed_ref_docx(
+    target_docx_1L   = target_docx_1L,
+    ref_out_1L       = ref_docx_1L,
+    landscape_1L_lgl = landscape_1L_lgl
+  )
+
+  # Strip title/subtitle/author/date from a temporary copy inside inst/rmd/
+  remove_yaml_title_keys_chr <- function(lns_chr) {
+    fence_idx <- which(trimws(lns_chr) == "---")
+    if (length(fence_idx) < 2L) return(lns_chr)
+    hdr_chr <- lns_chr[seq.int(fence_idx[1L] + 1L, fence_idx[2L] - 1L)]
+    keep_lgl <- rep(TRUE, length(hdr_chr))
+    skip_cont_lgl <- FALSE
+    for (i in seq_along(hdr_chr)) {
+      if (grepl("^(title|subtitle|author|date)\\s*:", hdr_chr[i])) {
+        keep_lgl[i]   <- FALSE
+        skip_cont_lgl <- TRUE
+      } else if (skip_cont_lgl && grepl("^\\s+", hdr_chr[i])) {
+        keep_lgl[i] <- FALSE
+      } else {
+        skip_cont_lgl <- FALSE
+      }
+    }
+    c(lns_chr[seq_len(fence_idx[1L])], hdr_chr[keep_lgl], lns_chr[seq.int(fence_idx[2L], length(lns_chr))])
+  }
+
+  tmp_rmd_1L <- tempfile(pattern = ".tmp_embed_", tmpdir = dirname(rmd_template_1L), fileext = ".Rmd")
+  on.exit(unlink(tmp_rmd_1L), add = TRUE)
+  writeLines(remove_yaml_title_keys_chr(readLines(rmd_template_1L, warn = FALSE)), tmp_rmd_1L)
+
+  out_path_1L <- rmarkdown::render(
+    input         = tmp_rmd_1L,
+    output_format = rmarkdown::word_document(
+      reference_docx = ref_docx_1L,
+      toc            = FALSE,
+      pandoc_args    = paste0("--shift-heading-level-by=", as.integer(heading_shift_1L_int))
+    ),
+    output_file   = out_file_1L,
+    output_dir    = out_dir_1L,
+    params        = list(
+      bundle_rds_1L                 = normalizePath(bundle_rds_1L, winslash = "/", mustWork = TRUE),
+      functions_path_1L             = "",
+      font_1L                       = if (nzchar(table_font_1L_chr)) table_font_1L_chr else "Arial",
+      embed_mode_1L_lgl             = TRUE,
+      include_heading_nums_1L_lgl   = include_heading_nums_1L_lgl,
+      section_prefix_1L_chr         = section_prefix_1L_chr,
+      number_intv_headings_1L_lgl   = number_intv_headings_1L_lgl,
+      include_table_captions_1L_lgl = TRUE,
+      caption_style_1L_chr          = caption_style_1L_chr,
+      table_pre_label_1L_chr        = table_pre_label_1L_chr,
+      table_chapter_tnd_1L_int      = table_chapter_tnd_1L_int,
+      table_chapter_tns_1L_chr      = table_chapter_tns_1L_chr,
+      table_font_1L_chr             = table_font_1L_chr,
+      table_font_size_dbl           = table_font_size_dbl,
+      table_header_bg_1L_chr        = table_header_bg_1L_chr
+    ),
+    quiet         = FALSE
+  )
+
+  update_docx_page_orientation(
+    docx_path_1L     = out_path_1L,
+    landscape_1L_lgl = landscape_1L_lgl
+  )
+
+  print(officer::docx_dim(officer::read_docx(out_path_1L)))
+  invisible(out_path_1L)
+}
+
+#' Render the Effectiveness Evidence Embed `.docx`
+#'
+#' @export
+write_eff_evidence_embed_docx <- function(
+    eff_xlsx_1L,
+    codebook_tb                 = NULL,
+    rmd_template_1L             = "inst/rmd/pf_effectiveness_evidence.Rmd",
+    target_docx_1L,
+    out_dir_1L,
+    out_file_1L                 = "pf_effectiveness_evidence_embed.docx",
+    heading_shift_1L_int        = 2L,
+    include_heading_nums_1L_lgl = FALSE,
+    caption_style_1L_chr        = "Caption",
+    table_pre_label_1L_chr      = "Table 2-",
+    table_post_label_1L_chr     = ": ",
+    restart_seq_1L_lgl          = TRUE,
+    table_font_1L_chr           = "Arial Narrow",
+    table_font_size_dbl         = 6,
+    table_header_bg_1L_chr      = "#00384E",
+    mar_lr_in_dbl               = 0.47,
+    mar_tb_in_dbl               = 0.60,
+    include_code_legend_1L_lgl  = TRUE,
+    landscape_1L_lgl            = TRUE
+) {
+  stopifnot(file.exists(eff_xlsx_1L), file.exists(rmd_template_1L), file.exists(target_docx_1L))
+  dir.create(out_dir_1L, recursive = TRUE, showWarnings = FALSE)
+
+  eff_ls <- read_effectiveness_detail_ls(eff_xlsx_1L = eff_xlsx_1L)
+  eff_ls[["codebook_tb"]] <- codebook_tb
+  bundle_out_1L <- file.path(out_dir_1L, "05_eff_evidence_bundle_ls.rds")
+  saveRDS(eff_ls, bundle_out_1L)
+
+  ref_docx_1L <- file.path(out_dir_1L, "eff_embed_ref.docx")
+  make_embed_ref_docx(
+    target_docx_1L   = target_docx_1L,
+    ref_out_1L       = ref_docx_1L,
+    landscape_1L_lgl = landscape_1L_lgl
+  )
+
+  # Keep table width matched to A4 landscape minus left/right margins
+  page_w_dbl  <- if (isTRUE(landscape_1L_lgl)) 11.693 else 8.268
+  table_w_dbl <- round(page_w_dbl - 2 * mar_lr_in_dbl - 0.03, 2)
+
+  out_path_1L <- rmarkdown::render(
+    input         = rmd_template_1L,
+    output_format = rmarkdown::word_document(
+      reference_docx = ref_docx_1L,
+      toc            = FALSE,
+      pandoc_args    = paste0("--shift-heading-level-by=", as.integer(heading_shift_1L_int))
+    ),
+    output_file   = out_file_1L,
+    output_dir    = out_dir_1L,
+    params        = list(
+      bundle_rds_1L                 = normalizePath(bundle_out_1L, winslash = "/", mustWork = TRUE),
+      include_heading_nums_1L_lgl   = include_heading_nums_1L_lgl,
+      include_table_captions_1L_lgl = TRUE,
+      caption_style_1L_chr          = caption_style_1L_chr,
+      table_pre_label_1L_chr        = table_pre_label_1L_chr,
+      table_post_label_1L_chr       = table_post_label_1L_chr,
+      restart_seq_1L_lgl            = restart_seq_1L_lgl,
+      table_font_1L_chr             = table_font_1L_chr,
+      table_font_size_dbl           = table_font_size_dbl,
+      table_header_bg_1L_chr        = table_header_bg_1L_chr,
+      table_width_in_dbl            = table_w_dbl,
+      include_code_legend_1L_lgl    = include_code_legend_1L_lgl
+    ),
+    quiet         = FALSE
+  )
+
+  update_docx_page_orientation(
+    docx_path_1L     = out_path_1L,
+    landscape_1L_lgl = landscape_1L_lgl,
+    mar_lr_in_dbl    = mar_lr_in_dbl,
+    mar_tb_in_dbl    = mar_tb_in_dbl
+  )
+
+  print(officer::docx_dim(officer::read_docx(out_path_1L)))
+  invisible(out_path_1L)
+}
+
 #' Write High-Quality Intervention Divergence HTML Report
 #'
 #' Renders a self-contained HTML report containing interactive [DT::datatable()]

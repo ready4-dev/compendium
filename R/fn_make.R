@@ -3598,7 +3598,15 @@ make_eag_menu_policy_bundle_ls <- function(
     )
   excl_nom_chr <- attr(eag_menu_tb, "excluded_pf_cats", exact = TRUE)
   eag_menu_tb  <- update_menu_attrs_tb(eag_menu_tb, menu_nom_tb)
+  parent_summary_tb <- make_parent_chapter_summary_tb(
+    source_hq_tb         = source_hq_desc_tb,
+    pf_col_1L_chr        = col_map_ls[["pf_cat"]],
+    parent_map_tb        = parent_map_tb,
+    drop_excluded_1L_lgl = drop_excluded_pf_cats_1L_lgl
+  )
 
+  attr(eag_menu_tb, "use_parent_chapters") <- isTRUE(use_parent_chapters_1L_lgl)
+  attr(eag_menu_tb, "parent_summary_tb")   <- parent_summary_tb
   active_codebook_tb <- make_active_menu_codebook_tb(
     menu_tb           = eag_menu_tb,
     source_hq_desc_tb = source_hq_desc_tb,
@@ -3631,6 +3639,7 @@ make_eag_menu_policy_bundle_ls <- function(
     report_date_1L      = format(Sys.Date(), "%d %B %Y"),
     ref_docx_1L         = ref_docx_1L,
     use_parent_chapters = isTRUE(use_parent_chapters_1L_lgl),
+    parent_summary_tb = parent_summary_tb,
     policy_ls           = list(
       persp_priority_chr           = persp_priority_chr,
       grain_1L_chr                 = grain_1L_chr,
@@ -3807,6 +3816,177 @@ make_effectiveness_dist_tb <- function(eff_tb,
       Eff_Interventions  = make_summary_of_extra_col(.data[[".desc_val"]], sep_1L = " || "),
       .groups            = "drop"
     )
+}
+
+#' Build the 17-Column Effectiveness Evidence Flextable for One PF Concept
+#'
+#' @param sub_tb Tibble filtered to one `PF_Category`.
+#' @param font_1L Font family (default `"Arial Narrow"`).
+#' @param font_size_dbl Body font size in pt (default `6`).
+#' @param header_bg_1L Header background hex colour (default `"#00384E"`).
+#' @param target_width_dbl Total table width in inches (default `10.72`).
+#' @return A styled `flextable`, or `NULL` if `sub_tb` has zero rows.
+#' @export
+make_eff_evidence_ft <- function(
+    sub_tb,
+    font_1L          = "Arial Narrow",
+    font_size_dbl    = 6,
+    header_bg_1L     = "#00384E",
+    target_width_dbl = 10.72
+) {
+  if (is.null(sub_tb) || nrow(sub_tb) == 0L) return(NULL)
+
+  ord_tb <- sub_tb %>%
+    dplyr::mutate(.has_author = nzchar(.data[["Lead_Author_Year"]])) %>%
+    dplyr::arrange(
+      dplyr::desc(.data[[".has_author"]]),
+      stringr::str_to_lower(.data[["Lead_Author_Year"]]),
+      stringr::str_to_lower(.data[["Source_Of_Evidence"]]),
+      stringr::str_to_lower(.data[["Disorder_Code"]]),
+      stringr::str_to_lower(.data[["SPT_Code"]])
+    )
+
+  disp_tb <- tibble::tibble(
+    `Lead author, Year`                  = ord_tb[["Lead_Author_Year"]],
+    `Source of evidence`                 = ord_tb[["Source_Of_Evidence"]],
+    `Intervention description`           = ord_tb[["Intervention_Desc"]],
+    `SPT code`                           = ord_tb[["SPT_Code"]],
+    `Number of studies`                  = ord_tb[["Number_Of_Studies"]],
+    `Australian studies`                 = ord_tb[["Australian_Studies"]],
+    `Setting / Context`                  = ord_tb[["Setting_Context"]],
+    `Format A - delivery modality`       = ord_tb[["Format_A"]],
+    `Format B - delivery arrangement`    = ord_tb[["Format_B"]],
+    `Population age code`                = ord_tb[["Pop_Age_Code"]],
+    `Population other code`              = ord_tb[["Pop_Other_Code"]],
+    `Severity code`                      = ord_tb[["Severity_Code"]],
+    `Disorder code`                      = ord_tb[["Disorder_Code"]],
+    `Intervention deliverer`             = ord_tb[["Deliverer"]],
+    `Key findings`                       = ord_tb[["Key_Findings"]],
+    `Effective?`                         = ord_tb[["Effective"]],
+    `Quality of evidence`                = ord_tb[["Quality_Of_Evidence"]]
+  )
+  names(disp_tb)[names(disp_tb) == "Format A - delivery modality"]    <- "Format A \u2013 delivery modality"
+  names(disp_tb)[names(disp_tb) == "Format B - delivery arrangement"] <- "Format B \u2013 delivery arrangement"
+  # Base widths sum to 10.72 in; scaled to match target_width_dbl
+  base_w_dbl <- c(
+    0.78, 0.62, 1.50, 0.39, 0.40, 0.39, 0.62, 0.51, 0.51,
+    0.41, 0.41, 0.36, 0.40, 0.56, 1.88, 0.42, 0.56
+  )
+  col_w_dbl <- base_w_dbl * (target_width_dbl / sum(base_w_dbl))
+
+  bdr_thin <- officer::fp_border(color = "#CBD5E1", width = 0.5)
+  bdr_hdr  <- officer::fp_border(color = header_bg_1L, width = 0.75)
+
+  eff_low <- stringr::str_to_lower(stringr::str_squish(disp_tb[["Effective?"]]))
+  yes_i   <- which(eff_low == "yes")
+  no_i    <- which(eff_low == "no")
+  unc_i   <- which(grepl("uncertain", eff_low))
+
+  ft <- flextable::flextable(disp_tb) %>%
+    flextable::font(fontname = font_1L, part = "all") %>%
+    flextable::fontsize(size = font_size_dbl, part = "body") %>%
+    flextable::fontsize(size = max(font_size_dbl, 6), part = "header") %>%
+    flextable::bold(part = "header") %>%
+    flextable::color(color = "#FFFFFF", part = "header") %>%
+    flextable::bg(bg = header_bg_1L, part = "header") %>%
+    flextable::border_remove() %>%
+    flextable::hline(border = bdr_thin, part = "body") %>%
+    flextable::vline(border = bdr_thin, part = "body") %>%
+    flextable::hline_top(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "body") %>%
+    flextable::padding(padding.top = 2, padding.bottom = 2, padding.left = 2, padding.right = 2, part = "body") %>%
+    flextable::padding(padding.top = 3, padding.bottom = 3, padding.left = 2, padding.right = 2, part = "header") %>%
+    flextable::valign(valign = "top", part = "body") %>%
+    flextable::valign(valign = "center", part = "header") %>%
+    flextable::align(align = "left", part = "all") %>%
+    flextable::align(j = c(4L, 5L, 6L, 10L, 11L, 12L, 13L, 16L), align = "center", part = "all") %>%
+    flextable::width(width = col_w_dbl) %>%
+    flextable::set_table_properties(layout = "fixed")
+
+  if (length(yes_i) > 0L) {
+    ft <- ft %>%
+      flextable::bg(i = yes_i, j = 16L, bg = "#DCFCE7", part = "body") %>%
+      flextable::color(i = yes_i, j = 16L, color = "#166534", part = "body")
+  }
+  if (length(no_i) > 0L) {
+    ft <- ft %>%
+      flextable::bg(i = no_i, j = 16L, bg = "#FEE2E2", part = "body") %>%
+      flextable::color(i = no_i, j = 16L, color = "#991B1B", part = "body")
+  }
+  if (length(unc_i) > 0L) {
+    ft <- ft %>%
+      flextable::bg(i = unc_i, j = 16L, bg = "#FEF3C7", part = "body") %>%
+      flextable::color(i = unc_i, j = 16L, color = "#92400E", part = "body")
+  }
+
+  ft
+}
+
+#' Emit Compact Code Definitions Beneath an Effectiveness Table
+#' @export
+write_eff_code_legend_md <- function(sub_tb, codebook_tb) {
+  if (is.null(codebook_tb) || !is.data.frame(codebook_tb) || nrow(codebook_tb) == 0L) return(invisible(NULL))
+
+  domain_map_ls <- list(
+    "Intervention Type" = "SPT_Code",
+    "Population"        = "Pop_Age_Code",
+    "Severity"          = "Severity_Code",
+    "Disorder"          = "Disorder_Code"
+  )
+  skip_tok_chr <- c("", "NA", "NS", "NO", "OTHER", "MIXED", "UNCLEAR", "GENERAL", "ALL")
+
+  parts_chr <- character(0)
+  for (dom_1L in names(domain_map_ls)) {
+    col_1L <- domain_map_ls[[dom_1L]]
+    if (!(col_1L %in% names(sub_tb))) next
+    toks_chr <- unlist(stringr::str_split(dplyr::coalesce(as.character(sub_tb[[col_1L]]), ""), "\\s*[,;|/]\\s*"))
+    toks_chr <- sort(unique(stringr::str_squish(toks_chr)))
+    toks_chr <- toks_chr[!(stringr::str_to_upper(toks_chr) %in% skip_tok_chr)]
+    if (length(toks_chr) == 0L) next
+
+    cb_sub <- codebook_tb %>%
+      dplyr::filter(
+        .data[["Domain"]] == dom_1L,
+        stringr::str_to_upper(stringr::str_squish(.data[["Code"]])) %in% stringr::str_to_upper(toks_chr),
+        !grepl("Definition not found", .data[["Label"]], ignore.case = TRUE)
+      ) %>%
+      dplyr::distinct(.data[["Code"]], .data[["Label"]]) %>%
+      dplyr::arrange(.data[["Code"]])
+
+    if (nrow(cb_sub) > 0L) {
+      defs_1L <- paste0(cb_sub[["Code"]], " = ", cb_sub[["Label"]], collapse = "; ")
+      parts_chr <- c(parts_chr, paste0("**", dom_1L, ":** ", defs_1L))
+    }
+  }
+
+  if (length(parts_chr) > 0L) {
+    cat(sprintf("\n\n*Codes — %s.*\n\n", paste(parts_chr, collapse = " | ")))
+  }
+  invisible(NULL)
+}
+
+#' Make landscape reference docx inheriting styles from an existing Word document
+#'
+#' @param target_docx_1L Path to the existing Word report (never modified).
+#' @param ref_out_1L Output path for the cloned landscape reference `.docx`.
+#' @param landscape_1L_lgl Logical; `TRUE` keeps A4 landscape (`11.69 x 8.27 in`)
+#'   for `10.72 in` menu tables; `FALSE` preserves target doc orientation.
+#' @return Path `ref_out_1L`.
+#' @export
+make_embed_ref_docx <- function(
+    target_docx_1L,
+    ref_out_1L,
+    landscape_1L_lgl = TRUE
+) {
+  stopifnot(file.exists(target_docx_1L))
+  doc <- officer::read_docx(path = target_docx_1L)
+  print(doc, target = ref_out_1L)
+  update_docx_page_orientation(
+    docx_path_1L     = ref_out_1L,
+    landscape_1L_lgl = landscape_1L_lgl
+  )
+  ref_out_1L
 }
 
 #' Build Export Catalogue Table
@@ -5661,9 +5841,15 @@ make_intl_qa_audit_ls <- function(intl_summary_tb, pipe_intl_ls, clean_intl_tb, 
 #'
 #' @param sub_tb Subset of `menu_tb` for a single Intervention Type.
 #' @param fn_labels_chr Optional character vector of row footnote labels.
+#' @param font_1L Optional character vector specifying font face.
+#' @param font_size_dbl Optional character vector specifying font size.
+#' @param header_bg_1L Optional character vector specifying header background.
 #' @return A `flextable` object, or `NULL` if `sub_tb` is empty.
 #' @export
-make_intv_type_menu_ft <- function(sub_tb, fn_labels_chr = NULL) {
+make_intv_type_menu_ft <- function(sub_tb, fn_labels_chr = NULL,
+                                   font_1L       = NULL,
+                                   font_size_dbl = NULL,
+                                   header_bg_1L  = "#1E293B") {
   if (is.null(sub_tb) || !is.data.frame(sub_tb) || nrow(sub_tb) == 0L) return(NULL)
 
   n_rows      <- nrow(sub_tb)
@@ -5730,7 +5916,7 @@ make_intv_type_menu_ft <- function(sub_tb, fn_labels_chr = NULL) {
       colwidths = c(4L, 4L, 4L, 4L)
     ) %>%
     flextable::theme_box() %>%
-    flextable::bg(part = "header", bg = "#1E293B") %>%
+    flextable::bg(part = "header", bg = header_bg_1L) %>%
     flextable::color(part = "header", color = "#FFFFFF") %>%
     flextable::bold(part = "header") %>%
     flextable::align(j = c(5L:14L, 16L), align = "center", part = "all") %>%
@@ -5769,7 +5955,20 @@ make_intv_type_menu_ft <- function(sub_tb, fn_labels_chr = NULL) {
   ft <- update_ft_cell_style(ft, which(eff_chr == "No"),                14L, "#FEE2E2", "#991B1B")
   ft <- update_ft_cell_style(ft, which(eff_chr == "Uncertain"),         14L, "#FEF3C7", "#92400E")
   ft <- update_ft_cell_style(ft, which(eff_chr == "Varies by feature"), 14L, "#E0E7FF", "#3730A3")
-
+  if (!is.null(font_1L) && nzchar(font_1L)) {
+    ft <- flextable::font(ft, fontname = font_1L, part = "all")
+  }
+  if (!is.null(font_size_dbl) && is.finite(font_size_dbl)) {
+    ft <- flextable::fontsize(ft, size = font_size_dbl, part = "body")
+    ft <- flextable::fontsize(ft, size = font_size_dbl, part = "header")
+  }
+  max_w_dbl <- 10.72
+  cur_w_dbl <- as.numeric(flextable::flextable_dim(ft)[["widths"]])
+  if (length(cur_w_dbl) == 1L && is.finite(cur_w_dbl) && cur_w_dbl > max_w_dbl) {
+    col_w_dbl <- ft[["body"]][["colwidths"]]
+    ft <- flextable::width(ft, width = col_w_dbl * (max_w_dbl / sum(col_w_dbl)))
+  }
+  ft <- flextable::set_table_properties(ft, layout = "fixed")
   ft
 }
 
@@ -7866,12 +8065,14 @@ make_pf_parent_map_tb <- function() {
     "Day Programs",
     "Other Structured / Lifestyle Interventions",
     "Primary Care",
+    "Screen & Guide",
     "Structured Psychological Therapies (SPT)",
     # Stream 2 (4)
     "Family and Carer Support",
     "Peer Work",
     "Sub-Acute Services (Residential)",
     "Support and Rehabilitation Services",
+    "Other",
     # Stream 3 (5)
     "Acute Inpatient Services (Hospital)", # Parent_Order corrected from 2 -> 3
     "Non-Acute Extended Treatment and Rehabilitation Services",
@@ -7881,9 +8082,9 @@ make_pf_parent_map_tb <- function() {
     # Stream 5 (2)
     "Mass Promotion of Help-Seeking Attitudes and Behaviours",
     "Structured psychoeducation for help-seeking",
-    # Other (2)
-    "Other",
-    "Screen & Guide",
+    # # Other (2)
+    # "Other",
+    # "Screen & Guide",
     # Out of scope (2 spelling variants across CE and nominations sheets)
     "Medications and procedures (out of scope)",
     "Medications and Procedures (not in scope)"
@@ -7893,23 +8094,105 @@ make_pf_parent_map_tb <- function() {
     PF_Category = pf_cat_chr,
     PF_Category_Key = stringr::str_to_lower(stringr::str_squish(pf_cat_chr)),
     PF_Parent_Category = c(
-      rep(s1_1L, 8L),
+      rep(s1_1L, 10L),
       rep(s2_1L, 4L),
       rep(s3_1L, 5L),
       rep(s5_1L, 2L),
-      rep("OTHER", 2L),
+      # rep("OTHER", 2L),
       rep("OUT OF SCOPE", 2L)
     ),
     Parent_Order = c(
-      rep(1L, 8L),
+      rep(1L, 10L),
       rep(2L, 4L),
       rep(3L, 5L),
       rep(4L, 2L),
-      rep(5L, 2L),
+      # rep(5L, 2L),
       rep(NA_integer_, 2L)
     ),
     Include_In_Menu = c(rep(TRUE, 21L), FALSE, FALSE)
   )
+}
+
+#' Make deduplicated parent-chapter CE comparison counts
+#'
+#' Counts distinct HQ CE comparisons and papers per `PF_Parent_Category` so
+#' comparisons mapped to multiple sibling sub-categories within the same parent
+#' stream are not double-counted in chapter summaries.
+#'
+#' @param source_hq_tb Pooled high-quality coded tibble (pre-menu aggregation).
+#' @param pf_col_1L_chr Fallback column holding `PF_Category` tokens when
+#'   `PF_Category` is absent or all `NA` in `source_hq_tb`.
+#' @param parent_map_tb Parent-chapter mapping tibble from `make_pf_parent_map_tb()`.
+#' @param drop_excluded_1L_lgl Logical; drop excluded (`Include_In_Menu == FALSE`) rows.
+#' @return Tibble with one row per `PF_Parent_Category` and unique comparison/paper counts.
+#' @export
+make_parent_chapter_summary_tb <- function(
+    source_hq_tb,
+    pf_col_1L_chr        = "Class_PF_Category",
+    parent_map_tb        = make_pf_parent_map_tb(),
+    drop_excluded_1L_lgl = TRUE
+) {
+  empty_tb <- tibble::tibble(
+    PF_Parent_Category   = character(0L),
+    Aus_Unique_Comp_N    = integer(0L),
+    Aus_Unique_Papers_N  = integer(0L),
+    Intl_Unique_Comp_N   = integer(0L),
+    Intl_Unique_Papers_N = integer(0L)
+  )
+  if (is.null(source_hq_tb) || !is.data.frame(source_hq_tb) || nrow(source_hq_tb) == 0L) {
+    return(empty_tb)
+  }
+
+  work_tb <- dplyr::mutate(source_hq_tb, .ce_row_id = dplyr::row_number())
+  has_harm_pf_lgl <- "PF_Category" %in% names(work_tb) && !all(is.na(work_tb[["PF_Category"]]))
+  if (!has_harm_pf_lgl) {
+    if (!is.null(pf_col_1L_chr) && nzchar(pf_col_1L_chr) && pf_col_1L_chr %in% names(work_tb)) {
+      work_tb[["PF_Category"]] <- as.character(work_tb[[pf_col_1L_chr]])
+    } else {
+      stop("Could not locate a `PF_Category` column in `source_hq_tb`.", call. = FALSE)
+    }
+  }
+
+  exp_tb <- if (exists("transform_to_expand_pf_tokens", mode = "function")) {
+    transform_to_expand_pf_tokens(work_tb)
+  } else {
+    work_tb
+  }
+
+  # Base-R fallback split if any pipe-delimited tokens remain
+  pf_chr <- dplyr::coalesce(as.character(exp_tb[["PF_Category"]]), "Other")
+  if (any(grepl("\\|", pf_chr))) {
+    toks_ls <- lapply(strsplit(pf_chr, "\\s*\\|\\s*"), function(v_chr) {
+      v_chr <- stringr::str_squish(v_chr)
+      v_chr <- v_chr[nzchar(v_chr)]
+      if (length(v_chr) == 0L) "Other" else unique(v_chr)
+    })
+    exp_tb <- exp_tb[rep(seq_len(nrow(exp_tb)), lengths(toks_ls)), , drop = FALSE]
+    exp_tb[["PF_Category"]] <- unlist(toks_ls, use.names = FALSE)
+  }
+
+  exp_tb <- exp_tb %>%
+    add_pf_parent_hierarchy_tb(
+      parent_map_tb        = parent_map_tb,
+      drop_excluded_1L_lgl = drop_excluded_1L_lgl
+    ) %>%
+    dplyr::distinct(.data[[".ce_row_id"]], .data[["PF_Parent_Category"]], .keep_all = TRUE)
+
+  if (nrow(exp_tb) == 0L) return(empty_tb)
+
+  exp_tb %>%
+    dplyr::mutate(
+      .is_aus  = dplyr::coalesce(as.character(.data[["Cohort"]]), "") == "Australia",
+      .is_intl = dplyr::coalesce(as.character(.data[["Cohort"]]), "") == "International"
+    ) %>%
+    dplyr::group_by(.data[["PF_Parent_Category"]]) %>%
+    dplyr::summarise(
+      Aus_Unique_Comp_N    = as.integer(dplyr::n_distinct(dplyr::if_else(.data[[".is_aus"]],  .data[[".ce_row_id"]], NA_integer_), na.rm = TRUE)),
+      Aus_Unique_Papers_N  = as.integer(dplyr::n_distinct(dplyr::if_else(.data[[".is_aus"]],  as.character(.data[["Paper_id"]]), NA_character_), na.rm = TRUE)),
+      Intl_Unique_Comp_N   = as.integer(dplyr::n_distinct(dplyr::if_else(.data[[".is_intl"]], .data[[".ce_row_id"]], NA_integer_), na.rm = TRUE)),
+      Intl_Unique_Papers_N = as.integer(dplyr::n_distinct(dplyr::if_else(.data[[".is_intl"]], as.character(.data[["Paper_id"]]), NA_character_), na.rm = TRUE)),
+      .groups              = "drop"
+    )
 }
 
 #' Build Prevention First Summary Table at Specified Grouping Level
@@ -12877,6 +13160,64 @@ make_summary_of_extra_col <- function(vec, sep_1L = "; ") {
   vals <- unique(stats::na.omit(stringr::str_squish(as.character(vec))))
   vals <- vals[nzchar(vals) & !vals %in% c("NA", "\u2014", "-")]
   if (length(vals) == 0L) "\u2014" else paste(vals, collapse = sep_1L)
+}
+
+#' Build a Word OOXML paragraph with a cached, auto-numbered SEQ Table caption
+#'
+#' @param caption_1L Descriptive caption text (without table number prefix).
+#' @param seq_num_1L_int Fallback integer displayed immediately on open
+#'   (updated automatically by Word when fields are refreshed).
+#' @param bookmark_1L Unique ASCII bookmark name (max 40 chars).
+#' @param caption_style_1L Word `styleId` (e.g., `"Caption"`).
+#' @param seq_id_1L Word SEQ field identifier (default `"Table"`).
+#' @param pre_label_1L Text before the sequence number (e.g., `"Table 1-"`).
+#' @param post_label_1L Text after the sequence number (default `": "`;
+#'   pass `" "` to omit the colon).
+#' @param bkm_id_1L_int Unique numeric OOXML bookmark ID.
+#' @return Scalar character string containing a raw OpenXML block.
+#' @export
+make_table_caption_ooxml_chr <- function(
+    caption_1L,
+    seq_num_1L_int,
+    bookmark_1L,
+    caption_style_1L = "Caption",
+    seq_id_1L        = "Table",
+    pre_label_1L     = "Table 1-",
+    post_label_1L    = ": ",
+    bkm_id_1L_int    = 9000L + as.integer(seq_num_1L_int),
+    seq_restart_1L_lgl = FALSE
+) {
+  escape_xml_chr <- function(x) {
+    x <- gsub("&", "&amp;",  as.character(x), fixed = TRUE)
+    x <- gsub("<", "&lt;",   x, fixed = TRUE)
+    x <- gsub(">", "&gt;",   x, fixed = TRUE)
+    gsub('"', "&quot;", x, fixed = TRUE)
+  }
+
+  bkm_clean_1L <- substr(gsub("[^A-Za-z0-9_]", "_", bookmark_1L), 1L, 40L)
+  if (!grepl("^[A-Za-z]", bkm_clean_1L)) bkm_clean_1L <- paste0("t_", bkm_clean_1L)
+
+  xml_1L <- paste0(
+    '<w:p>',
+    '<w:pPr>',
+    '<w:pStyle w:val="', escape_xml_chr(caption_style_1L), '"/>',
+    '<w:keepNext/>',
+    '</w:pPr>',
+    '<w:bookmarkStart w:id="', as.integer(bkm_id_1L_int), '" w:name="', bkm_clean_1L, '"/>',
+    '<w:r><w:t xml:space="preserve">', escape_xml_chr(pre_label_1L), '</w:t></w:r>',
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>',
+    '<w:r><w:instrText xml:space="preserve"> SEQ ', escape_xml_chr(seq_id_1L), ' \\* ARABIC ',
+    if (isTRUE(seq_restart_1L_lgl)) '\\r 1 ' else '',
+    '</w:instrText></w:r>',
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>',
+    '<w:r><w:t>', as.integer(seq_num_1L_int), '</w:t></w:r>',
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r>',
+    '<w:r><w:t xml:space="preserve">', escape_xml_chr(post_label_1L), escape_xml_chr(stringr::str_squish(caption_1L)), '</w:t></w:r>',
+    '<w:bookmarkEnd w:id="', as.integer(bkm_id_1L_int), '"/>',
+    '</w:p>'
+  )
+
+  paste0("\n\n```{=openxml}\n", xml_1L, "\n```\n\n")
 }
 
 #' Make 4-tier record-set filter bar synced to a DataTables widget

@@ -1,3 +1,76 @@
+#' Force page size, orientation, and margins in every sectPr of a .docx file
+#'
+#' Writes explicit OOXML twip dimensions so output is immune to
+#' `officer::page_size()` swapping width/height on landscape pages or Pandoc
+#' inheriting a portrait section from a multi-section template.
+#'
+#' @param docx_path_1L Path to `.docx` file to modify in place.
+#' @param landscape_1L_lgl Logical; `TRUE` for A4 landscape (`11.69 x 8.27 in`).
+#' @param mar_lr_in_dbl Left/right margin in inches (`0.47` -> `10.75 in` usable).
+#' @param mar_tb_in_dbl Top/bottom margin in inches (`0.60` leaves room for headers).
+#' @param hdr_ftr_in_dbl Header/footer distance from page edge in inches.
+#' @return Invisibly returns `docx_path_1L`.
+#' @export
+update_docx_page_orientation <- function(
+    docx_path_1L,
+    landscape_1L_lgl = TRUE,
+    mar_lr_in_dbl    = 0.47,
+    mar_tb_in_dbl    = 0.60,
+    hdr_ftr_in_dbl   = 0.30
+) {
+  stopifnot(file.exists(docx_path_1L))
+  tmp_dir_1L <- tempfile("docx_orient_")
+  tmp_zip_1L <- tempfile("docx_orient_", fileext = ".docx")
+  on.exit(unlink(c(tmp_dir_1L, tmp_zip_1L), recursive = TRUE, force = TRUE), add = TRUE)
+
+  utils::unzip(docx_path_1L, exdir = tmp_dir_1L)
+  doc_xml_1L <- file.path(tmp_dir_1L, "word", "document.xml")
+  stopifnot(file.exists(doc_xml_1L))
+
+  dx <- xml2::read_xml(doc_xml_1L)
+  ns <- xml2::xml_ns(dx)
+
+  # A4 in twips (1 inch = 1440 twips): 297mm = 16838, 210mm = 11906
+  w_twips   <- if (isTRUE(landscape_1L_lgl)) 16838L else 11906L
+  h_twips   <- if (isTRUE(landscape_1L_lgl)) 11906L else 16838L
+  lr_twips  <- as.integer(round(mar_lr_in_dbl  * 1440))
+  tb_twips  <- as.integer(round(mar_tb_in_dbl  * 1440))
+  hf_twips  <- as.integer(round(hdr_ftr_in_dbl * 1440))
+  orient_1L <- if (isTRUE(landscape_1L_lgl)) "landscape" else "portrait"
+
+  sect_nodes <- xml2::xml_find_all(dx, ".//w:sectPr", ns = ns)
+  for (s_nd in sect_nodes) {
+    pg_sz <- xml2::xml_find_first(s_nd, "w:pgSz", ns = ns)
+    if (inherits(pg_sz, "xml_missing")) pg_sz <- xml2::xml_add_child(s_nd, "w:pgSz")
+    xml2::xml_set_attr(pg_sz, "w:w",      as.character(w_twips))
+    xml2::xml_set_attr(pg_sz, "w:h",      as.character(h_twips))
+    xml2::xml_set_attr(pg_sz, "w:orient", orient_1L)
+
+    pg_mar <- xml2::xml_find_first(s_nd, "w:pgMar", ns = ns)
+    if (inherits(pg_mar, "xml_missing")) pg_mar <- xml2::xml_add_child(s_nd, "w:pgMar")
+    xml2::xml_set_attr(pg_mar, "w:top",    as.character(tb_twips))
+    xml2::xml_set_attr(pg_mar, "w:bottom", as.character(tb_twips))
+    xml2::xml_set_attr(pg_mar, "w:left",   as.character(lr_twips))
+    xml2::xml_set_attr(pg_mar, "w:right",  as.character(lr_twips))
+    xml2::xml_set_attr(pg_mar, "w:header", as.character(hf_twips))
+    xml2::xml_set_attr(pg_mar, "w:footer", as.character(hf_twips))
+    xml2::xml_set_attr(pg_mar, "w:gutter", "0")
+  }
+
+  xml2::write_xml(dx, doc_xml_1L)
+  zip::zip(
+    zipfile = normalizePath(tmp_zip_1L, winslash = "/", mustWork = FALSE),
+    files   = list.files(tmp_dir_1L, all.files = TRUE, no.. = TRUE),
+    recurse = TRUE,
+    root    = tmp_dir_1L
+  )
+  ok_lgl <- file.copy(tmp_zip_1L, docx_path_1L, overwrite = TRUE)
+  if (!isTRUE(ok_lgl)) {
+    stop("Failed to overwrite ", docx_path_1L, " (is the file open in Word?).", call. = FALSE)
+  }
+  invisible(docx_path_1L)
+}
+
 #' Apply Schema Aliases and Row Identifiers to Raw Input Sheets
 #'
 #' Normalizes column names on `raw_data_ls` sheets using a schema validation
@@ -331,6 +404,67 @@ update_menu_attrs_tb <- function(dst_tb, src_tb) {
     if (!is.null(val)) attr(dst_tb, anm_1L_chr) <- val
   }
   dst_tb
+}
+
+
+#' Update flextable with a Word SEQ Table auto-numbered caption
+#'
+#' @param ft A `flextable` object.
+#' @param caption_1L Descriptive caption text (without `"Table N:"` prefix).
+#' @param bookmark_1L Unique ASCII bookmark ID starting with a letter (max 40 chars).
+#' @param caption_style_1L Word paragraph style name (e.g., `"Caption"` or `"Table Caption"`).
+#' @param seq_id_1L Word SEQ field identifier (`"Table"` matches Insert Caption).
+#' @param pre_label_1L Prefix to use for table caption numbers, default: "Table "
+#' @param post_label_1L Suffix to use for table caption numbers, default: ": "
+#' @param tnd_1L_int Default, NULL
+#' @param tns_1L_chr Separator between chapter and table numbers, default: "-"
+#' @param start_at_1L_int Start at reference number, default: NULL
+#' @return Updated `flextable` object.
+#' @export
+update_menu_ft_caption <- function(
+    ft,
+    caption_1L,
+    bookmark_1L,
+    caption_style_1L = "Caption",
+    seq_id_1L        = "Table",
+    pre_label_1L     = "Table ",
+    post_label_1L    = ": ",
+    tnd_1L_int       = NULL,
+    tns_1L_chr       = "-",
+    start_at_1L_int  = NULL
+) {
+  if (is.null(ft)) return(NULL)
+  bkm_clean_1L <- substr(gsub("[^A-Za-z0-9_]", "_", bookmark_1L), 1L, 40L)
+  if (!grepl("^[A-Za-z]", bkm_clean_1L)) bkm_clean_1L <- paste0("t_", bkm_clean_1L)
+
+  tnd_val_1L_int <- if (is.null(tnd_1L_int) || length(tnd_1L_int) == 0L || is.na(tnd_1L_int[1L])) {
+    0L
+  } else {
+    as.integer(tnd_1L_int[1L])
+  }
+  tns_val_1L_chr <- if (is.null(tns_1L_chr) || length(tns_1L_chr) == 0L || is.na(tns_1L_chr[1L])) {
+    "-"
+  } else {
+    as.character(tns_1L_chr[1L])
+  }
+
+  auto_num <- officer::run_autonum(
+    seq_id     = seq_id_1L,
+    pre_label  = pre_label_1L,
+    post_label = post_label_1L,
+    bkm        = bkm_clean_1L,
+    start_at   = start_at_1L_int,
+    tnd        = tnd_val_1L_int,
+    tns        = tns_val_1L_chr
+  )
+
+  flextable::set_caption(
+    x                = ft,
+    caption          = stringr::str_squish(caption_1L),
+    autonum          = auto_num,
+    style            = caption_style_1L,
+    align_with_table = TRUE
+  )
 }
 
 #' Filter and Prepare Value Catalogue Rows by Perspective, Completeness, and QA

@@ -4,7 +4,12 @@
 \alias{transform_word_toc}
 \title{Insert a Formatted Table of Contents Into a Rendered Word \code{.docx} File}
 \usage{
-transform_word_toc(docx_1L, date_str_1L, font_1L = "Arial")
+transform_word_toc(
+  docx_1L,
+  date_str_1L,
+  font_1L = "Arial",
+  toc_level_1L_int = 2L
+)
 }
 \arguments{
 \item{docx_1L}{Path to the rendered Word \code{.docx} file.}
@@ -14,6 +19,8 @@ anchor if the EAG title line is absent.}
 
 \item{font_1L}{Font family name for the \code{"Table of Contents"} heading
 (default \code{"Arial"}).}
+
+\item{toc_level_1L_int}{Heading level to use in table of contents.}
 }
 \value{
 Invisibly returns \code{docx_1L}.

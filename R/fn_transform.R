@@ -3078,7 +3078,7 @@ transform_to_normalized_pf_token <- function(tok_1L_chr) {
   key <- stringr::str_squish(key)
 
   dplyr::case_when(
-    key %in% c("structured psychological therapies (spt)", "structured psychological therapies") ~
+    key %in% c("structured psychological therapies (spt)", "structured psychological therapies", "spt") ~
       "Structured Psychological Therapies (SPT)",
     key %in% c("primary care", "primary care team", "primary care teams") ~
       "Primary Care",
@@ -3088,11 +3088,11 @@ transform_to_normalized_pf_token <- function(tok_1L_chr) {
       "Other Structured / Lifestyle Interventions",
     key %in% c("screen and guide", "screen and guide treatment") ~
       "Screen & Guide",
-    key %in% c("support and rehabilitation services") ~
+    key %in% c("support and rehabilitation services", "support and rehabilitation services (individual)") ~
       "Support and Rehabilitation Services",
-    key %in% c("support and rehabilitation services (individual)") ~
-      "Support and Rehabilitation Services (Individual)",
-    key %in% c("family and carer support") ~
+    # key %in% c("support and rehabilitation services (individual)") ~
+    #   "Support and Rehabilitation Services (Individual)",
+    key %in% c("family and carer support", "family and carer support (group-based)") ~
       "Family and Carer Support",
     key %in% c("acute inpatient services (hospital)") ~
       "Acute Inpatient Services (Hospital)",
@@ -3658,10 +3658,11 @@ transform_with_he_qa_overrides <- function(master_ci_tb, overrides_tb) {
 #'   anchor if the EAG title line is absent.
 #' @param font_1L Font family name for the `"Table of Contents"` heading
 #'   (default `"Arial"`).
+#' @param toc_level_1L_int Heading level to use in table of contents.
 #'
 #' @return Invisibly returns `docx_1L`.
 #' @export
-transform_word_toc <- function(docx_1L, date_str_1L, font_1L = "Arial") {
+transform_word_toc <- function(docx_1L, date_str_1L, font_1L = "Arial", toc_level_1L_int = 2L) {
   if (!requireNamespace("officer", quietly = TRUE)) {
     stop("Package 'officer' is required by transform_word_toc().", call. = FALSE)
   }
@@ -3687,7 +3688,7 @@ transform_word_toc <- function(docx_1L, date_str_1L, font_1L = "Arial") {
       )
     )
   )
-  doc <- officer::body_add_toc(doc, level = 1L)
+  doc <- officer::body_add_toc(doc, level = as.integer(toc_level_1L_int))
   doc <- officer::body_add_break(doc)
   print(doc, target = docx_1L)
   invisible(docx_1L)

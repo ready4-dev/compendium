@@ -2075,12 +2075,45 @@ get_intervention_category_components <- function(intervention_category_chr) {
 #'
 #' @param itype_1L Scalar Intervention Type code.
 #' @param cb_tb Optional active codebook tibble with `Domain`, `Code`, and `Label`.
+#' @param include_code_1L_lgl Logical; if `FALSE` (default), return only long
+#'   descriptions (falling back to the cleaned code when unmapped).
+#' @param plus_suffix_1L_chr Label appended when a trailing `+` code falls back
+#'   to its base codebook entry. Set to `""` to leave `+` codes literal.
+#' @param heading_overrides_chr Optional named character vector mapping raw
+#'   codes to preferred heading text.
+#' @param prefix_map_chr Optional named character vector mapping leading prefix
+#'   tokens for space-separated codes.
+#' @param literal_plus_codes_chr Character vector of codes whose trailing `+`
+#'   is part of the name itself and must not be stripped automatically.
 #' @return Scalar character subsection heading.
 #' @export
-get_intv_type_heading_chr <- function(itype_1L, cb_tb = NULL) {
-  code_1L <- stringr::str_squish(dplyr::coalesce(as.character(itype_1L), "Unspecified"))
-  if (!nzchar(code_1L)) code_1L <- "Unspecified"
-  if (is.null(cb_tb) || !is.data.frame(cb_tb) || nrow(cb_tb) == 0L) return(code_1L)
+get_intv_type_heading_chr <- function(
+    itype_1L,
+    cb_tb                  = NULL,
+    include_code_1L_lgl    = FALSE,
+    plus_suffix_1L_chr     = " (plus additional components)",
+    heading_overrides_chr  = c(
+      "AEBT"        = "Acceptance-enhanced behaviour therapy",
+      "MIXED"       = "Mixed delivery modes",
+      "NS"          = "Unspecified psychological therapy",
+      "PM+"         = "Problem management plus",
+      "TFP"         = "Transference-focused psychotherapy",
+      "Mindfulness" = "Mindfulness"
+    ),
+    prefix_map_chr         = c(
+      "Brief" = "Brief",
+      "ST"    = "Short-term"
+    ),
+    literal_plus_codes_chr = c("PM+")
+) {
+  code_raw_1L <- stringr::str_squish(dplyr::coalesce(as.character(itype_1L), "Unspecified"))
+  if (!nzchar(code_raw_1L)) code_raw_1L <- "Unspecified"
+
+  # Strip internal QA tag such as "(not in Code sheet)"
+  code_1L <- stringr::str_squish(
+    gsub("\\s*\\(not in Code sheet\\)\\s*$", "", code_raw_1L, ignore.case = TRUE)
+  )
+  if (!nzchar(code_1L)) code_1L <- code_raw_1L
 
   transform_code_key_chr <- function(x) {
     stringr::str_to_upper(
@@ -2088,30 +2121,124 @@ get_intv_type_heading_chr <- function(itype_1L, cb_tb = NULL) {
     )
   }
 
-  it_cb <- cb_tb[cb_tb[["Domain"]] == "Intervention Type", , drop = FALSE]
-  if (nrow(it_cb) == 0L) it_cb <- cb_tb
-
-  cb_keys_chr <- transform_code_key_chr(it_cb[["Code"]])
-  cb_lbls_chr <- stringr::str_squish(as.character(it_cb[["Label"]]))
-  ok_lbl_lgl  <- !is.na(cb_lbls_chr) &
-    nzchar(cb_lbls_chr) &
-    !grepl("^(\u2014|-|Definition not found)", cb_lbls_chr, ignore.case = TRUE)
-
-  hit_int <- which(cb_keys_chr == transform_code_key_chr(code_1L) & ok_lbl_lgl)
-  if (length(hit_int) > 0L) {
-    return(sprintf("%s \u2014 %s", code_1L, cb_lbls_chr[hit_int[1L]]))
+  format_heading_text_chr <- function(x) {
+    stringr::str_squish(sub("\\.+$", "", as.character(x)))
   }
 
+  format_after_prefix_chr <- function(x) {
+    if (grepl("^[A-Z][a-z]+(?:\\s+[a-z\\-]+)*$", x)) {
+      paste0(tolower(substr(x, 1L, 1L)), substring(x, 2L))
+    } else {
+      x
+    }
+  }
+
+  # Prepare codebook index
+  cb_keys_chr <- character(0L)
+  cb_lbls_chr <- character(0L)
+  if (!is.null(cb_tb) && is.data.frame(cb_tb) && nrow(cb_tb) > 0L) {
+    it_cb <- cb_tb[cb_tb[["Domain"]] == "Intervention Type", , drop = FALSE]
+    if (nrow(it_cb) == 0L) it_cb <- cb_tb
+    cb_lbls_all <- stringr::str_squish(as.character(it_cb[["Label"]]))
+    ok_lbl_lgl  <- !is.na(cb_lbls_all) &
+      nzchar(cb_lbls_all) &
+      !grepl("^(\u2014|-|Definition not found)", cb_lbls_all, ignore.case = TRUE)
+    cb_keys_chr <- transform_code_key_chr(it_cb[["Code"]][ok_lbl_lgl])
+    cb_lbls_chr <- format_heading_text_chr(cb_lbls_all[ok_lbl_lgl])
+  }
+
+  # Prepare override & prefix indices
+  ovr_keys_chr <- character(0L)
+  ovr_lbls_chr <- character(0L)
+  if (!is.null(heading_overrides_chr) && length(heading_overrides_chr) > 0L &&
+      !is.null(names(heading_overrides_chr))) {
+    ovr_keys_chr <- transform_code_key_chr(names(heading_overrides_chr))
+    ovr_lbls_chr <- format_heading_text_chr(unname(heading_overrides_chr))
+  }
+
+  pfx_keys_chr <- character(0L)
+  pfx_lbls_chr <- character(0L)
+  if (!is.null(prefix_map_chr) && length(prefix_map_chr) > 0L &&
+      !is.null(names(prefix_map_chr))) {
+    pfx_keys_chr <- transform_code_key_chr(names(prefix_map_chr))
+    pfx_lbls_chr <- format_heading_text_chr(unname(prefix_map_chr))
+  }
+
+  lit_plus_keys_chr <- transform_code_key_chr(literal_plus_codes_chr)
+
+  get_token_label_chr <- function(tok_1L, allow_plus_lgl = TRUE, allow_space_lgl = TRUE) {
+    tk_1L <- stringr::str_squish(gsub("\\s*\\(not in Code sheet\\)\\s*$", "", tok_1L, ignore.case = TRUE))
+    if (!nzchar(tk_1L)) return(NA_character_)
+    key_1L <- transform_code_key_chr(tk_1L)
+
+    # 1. Explicit override (highest priority)
+    h_ovr <- which(ovr_keys_chr == key_1L)
+    if (length(h_ovr) > 0L) return(ovr_lbls_chr[h_ovr[1L]])
+
+    # 2. Exact codebook lookup
+    h_cb <- which(cb_keys_chr == key_1L)
+    if (length(h_cb) > 0L) return(cb_lbls_chr[h_cb[1L]])
+
+    # 3. Trailing "+" suffix (unless protected as a literal name like PM+)
+    if (isTRUE(allow_plus_lgl) &&
+        nzchar(plus_suffix_1L_chr) &&
+        grepl("\\+$", tk_1L) &&
+        !(key_1L %in% lit_plus_keys_chr)) {
+      base_1L <- stringr::str_squish(sub("\\+$", "", tk_1L))
+      if (nzchar(base_1L)) {
+        base_lbl_1L <- get_token_label_chr(base_1L, allow_plus_lgl = FALSE, allow_space_lgl = TRUE)
+        if (!is.na(base_lbl_1L)) return(paste0(base_lbl_1L, plus_suffix_1L_chr))
+      }
+    }
+
+    # 4. Space-separated prefix or multi-token code (e.g., "Brief BA", "ST PDT", "CBT ET")
+    if (isTRUE(allow_space_lgl) && grepl("\\s+", tk_1L)) {
+      parts_chr <- strsplit(tk_1L, "\\s+")[[1L]]
+      parts_chr <- parts_chr[nzchar(parts_chr)]
+      if (length(parts_chr) >= 2L) {
+        p1_key <- transform_code_key_chr(parts_chr[1L])
+        h_pfx  <- which(pfx_keys_chr == p1_key)
+        if (length(h_pfx) > 0L) {
+          rest_1L  <- paste(parts_chr[-1L], collapse = " ")
+          rest_lbl <- get_token_label_chr(rest_1L, allow_plus_lgl = allow_plus_lgl, allow_space_lgl = FALSE)
+          if (!is.na(rest_lbl)) {
+            return(paste(pfx_lbls_chr[h_pfx[1L]], format_after_prefix_chr(rest_lbl)))
+          }
+        }
+        tok_lbls_chr <- vapply(
+          parts_chr,
+          get_token_label_chr,
+          character(1L),
+          allow_plus_lgl  = allow_plus_lgl,
+          allow_space_lgl = FALSE
+        )
+        if (!any(is.na(tok_lbls_chr))) return(paste(tok_lbls_chr, collapse = " + "))
+      }
+    }
+
+    NA_character_
+  }
+
+  # Pipe-delimited combination
   if (grepl("\\|", code_1L)) {
     toks_chr <- stringr::str_squish(unlist(strsplit(code_1L, "\\|")))
     toks_chr <- toks_chr[nzchar(toks_chr)]
     if (length(toks_chr) > 1L) {
       mapped_chr <- vapply(toks_chr, function(tk_1L) {
-        h_int <- which(cb_keys_chr == transform_code_key_chr(tk_1L) & ok_lbl_lgl)
-        if (length(h_int) > 0L) sprintf("%s (%s)", tk_1L, cb_lbls_chr[h_int[1L]]) else tk_1L
+        lbl_1L <- get_token_label_chr(tk_1L)
+        if (!is.na(lbl_1L)) {
+          if (isTRUE(include_code_1L_lgl)) sprintf("%s (%s)", tk_1L, lbl_1L) else lbl_1L
+        } else {
+          tk_1L
+        }
       }, character(1L))
       return(paste(mapped_chr, collapse = " + "))
     }
+  }
+
+  lbl_1L <- get_token_label_chr(code_1L)
+  if (!is.na(lbl_1L)) {
+    return(if (isTRUE(include_code_1L_lgl)) sprintf("%s \u2014 %s", code_1L, lbl_1L) else lbl_1L)
   }
   code_1L
 }

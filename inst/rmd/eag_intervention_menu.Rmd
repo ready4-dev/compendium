@@ -6,10 +6,22 @@ params:
   bundle_rds_1L: ""
   functions_path_1L: ""
   font_1L: "Arial"
+  embed_mode_1L_lgl: false
+  include_heading_nums_1L_lgl: true
+  section_prefix_1L_chr: ""
+  number_intv_headings_1L_lgl: false
+  include_table_captions_1L_lgl: false
+  caption_style_1L_chr: "Caption"
+  table_pre_label_1L_chr: "Table "
+  table_chapter_tnd_1L_int: 1
+  table_chapter_tns_1L_chr: "-"
+  table_font_1L_chr: ""
+  table_font_size_dbl: 7.5
+  table_header_bg_1L_chr: "#1E293B"
 output:
   pdf_document:
     toc: true
-    toc_depth: 1
+    toc_depth: 2
     number_sections: false
     latex_engine: xelatex
   word_document:
@@ -18,7 +30,7 @@ output:
   html_document:
     toc: true
     toc_float: true
-    toc_depth: 1
+    toc_depth: 2
     number_sections: false
     self_contained: true
 geometry: "a4paper,landscape,margin=12mm"
@@ -133,25 +145,27 @@ flextable::flextable(legend_tb) %>%
 `r make_page_break_md_chr()`
 
 ```{r menu-chapters, results='asis'}
-all_cats_chr  <- sort(unique(menu_tb[['PF_Category']]))
-tail_cats_chr <- intersect('Other', all_cats_chr)
-pf_cats_chr   <- c(setdiff(all_cats_chr, tail_cats_chr), tail_cats_chr)
+use_parent_lgl    <- isTRUE(attr(menu_tb, 'use_parent_chapters', exact = TRUE)) &&
+  all(c('PF_Parent_Category', 'Parent_Order') %in% names(menu_tb))
+parent_summary_tb <- attr(menu_tb, 'parent_summary_tb', exact = TRUE)
+include_nums_lgl  <- isTRUE(params[['include_heading_nums_1L_lgl']])
+num_intv_lgl      <- isTRUE(params[['number_intv_headings_1L_lgl']])
+sec_prefix_1L     <- trimws(
+  stringr::str_squish(dplyr::coalesce(as.character(params[['section_prefix_1L_chr']]), '')),
+  which      = 'right',
+  whitespace = '[.]'
+)
+is_docx_lgl <- identical(knitr::opts_knit[['get']]('rmarkdown.pandoc.to'), 'docx')
+tbl_seq_idx <- 0L
 
-for (chap_idx in seq_along(pf_cats_chr)) {
-  pf_1L  <- pf_cats_chr[chap_idx]
-  cat_tb <- dplyr::filter(menu_tb, .data[['PF_Category']] == pf_1L)
-  n_aus  <- sum(cat_tb[['Aus_Total']], na.rm = TRUE)
-  n_intl <- sum(cat_tb[['Intl_Total']], na.rm = TRUE)
-  n_act  <- sum(!cat_tb[['Aus_Already_Assessed']], na.rm = TRUE) # or !dplyr::coalesce(..., FALSE)
-  n_eff  <- sum(cat_tb[['Eff_Total']] > 0L, na.rm = TRUE)
-
-  if (chap_idx > 1L) cat(make_page_break_md_chr())
-  cat(sprintf('# %d. %s\n\n', chap_idx, pf_1L))
-  cat(sprintf(
-    '**Chapter Summary:** %d unique strata (%d active candidates without HQ Australian evaluation; %d with effectiveness synthesis) | %d Australian and %d International high-quality CE comparisons.\n\n',
-    nrow(cat_tb), n_act, n_eff, n_aus, n_intl
-  ))
-
+render_intv_subsections <- function(
+    cat_tb,
+    heading_prefix_1L = '##',
+    context_lbl_1L    = '',
+    bkm_prefix_1L     = 'eag_tbl',
+    parent_num_1L     = '',
+    tbl_seq_idx       = 0L
+) {
   raw_itypes_chr  <- unique(cat_tb[['Intervention_Type']])
   tail_itypes_chr <- intersect(c('Mixed', 'General / Unspecified', 'General / None', 'Unspecified'), raw_itypes_chr)
   main_itypes_chr <- setdiff(raw_itypes_chr, tail_itypes_chr)
@@ -159,14 +173,24 @@ for (chap_idx in seq_along(pf_cats_chr)) {
   main_itypes_chr <- main_itypes_chr[order(stringr::str_to_lower(main_labels_chr))]
   intv_types_chr  <- c(main_itypes_chr, tail_itypes_chr)
 
-  for (itype_1L in intv_types_chr) {
+  tbl_font_1L <- if (nzchar(params[['table_font_1L_chr']])) params[['table_font_1L_chr']] else NULL
+  tbl_sz_dbl  <- if (isTRUE(params[['embed_mode_1L_lgl']])) as.numeric(params[['table_font_size_dbl']]) else NULL
+
+  for (it_idx in seq_along(intv_types_chr)) {
+    itype_1L       <- intv_types_chr[it_idx]
     sub_tb         <- dplyr::filter(cat_tb, .data[['Intervention_Type']] == itype_1L)
     sub_heading_1L <- get_intv_type_heading_chr(itype_1L, codebook_tb)
     fn_labels_chr  <- make_row_footnote_labels_chr(sub_tb)
 
-    cat(sprintf('\n\n## %s\n\n', sub_heading_1L))
+    if (include_nums_lgl && num_intv_lgl && nzchar(parent_num_1L)) {
+      p_clean_1L <- trimws(parent_num_1L, which = 'right', whitespace = '[.]')
+      cat(sprintf('\n\n%s %s.%d %s\n\n', heading_prefix_1L, p_clean_1L, it_idx, sub_heading_1L))
+    } else {
+      cat(sprintf('\n\n%s %s\n\n', heading_prefix_1L, sub_heading_1L))
+    }
+
     cat(sprintf(
-      '*Strata: %d (%d active; %d with effectiveness data) | CE Comparisons: %d Australian, %d International*\n\n',
+      '*Strata: %d (%d active; %d with effectiveness data) | Cost-effectiveness comparisons: %d Australian, %d International*\n\n',
       nrow(sub_tb),
       sum(!sub_tb[['Aus_Already_Assessed']], na.rm = TRUE),
       sum(sub_tb[['Eff_Total']] > 0L, na.rm = TRUE),
@@ -174,13 +198,151 @@ for (chap_idx in seq_along(pf_cats_chr)) {
       sum(sub_tb[['Intl_Total']], na.rm = TRUE)
     ))
 
-    ft <- make_intv_type_menu_ft(sub_tb, fn_labels_chr)
+    ft <- make_intv_type_menu_ft(
+      sub_tb,
+      fn_labels_chr = fn_labels_chr,
+      font_1L       = tbl_font_1L,
+      font_size_dbl = tbl_sz_dbl,
+      header_bg_1L  = params[['table_header_bg_1L_chr']]
+    )
+
     if (!is.null(ft)) {
+      if (isTRUE(params[['include_table_captions_1L_lgl']]) && is_docx_lgl) {
+        tbl_seq_idx <- tbl_seq_idx + 1L
+        cap_1L <- if (nzchar(context_lbl_1L)) {
+          sprintf('%s \u2014 %s', sub_heading_1L, context_lbl_1L)
+        } else {
+          sprintf('Intervention menu: %s', sub_heading_1L)
+        }
+        cat(make_table_caption_ooxml_chr(
+          caption_1L       = cap_1L,
+          seq_num_1L_int   = tbl_seq_idx,
+          bookmark_1L      = sprintf('%s_%02d', bkm_prefix_1L, it_idx),
+          caption_style_1L = params[['caption_style_1L_chr']],
+          pre_label_1L     = params[['table_pre_label_1L_chr']],
+          post_label_1L    = ': ', # change to ' ' to omit the colon
+          bkm_id_1L_int    = 90000L + tbl_seq_idx
+        ))
+      }
       cat('\n\n')
       cat(knitr::knit_print(ft))
       cat('\n\n')
     }
     write_row_interventions_note(sub_tb, fn_labels_chr)
+  }
+
+  invisible(tbl_seq_idx)
+}
+
+if (isTRUE(use_parent_lgl)) {
+  parents_tb <- menu_tb %>%
+    dplyr::distinct(.data[['PF_Parent_Category']], .data[['Parent_Order']]) %>%
+    dplyr::arrange(dplyr::coalesce(.data[['Parent_Order']], 999L), .data[['PF_Parent_Category']])
+
+  for (p_idx in seq_len(nrow(parents_tb))) {
+    parent_1L <- parents_tb[['PF_Parent_Category']][p_idx]
+    parent_tb <- dplyr::filter(menu_tb, .data[['PF_Parent_Category']] == parent_1L)
+
+    raw_cats_chr  <- sort(unique(parent_tb[['PF_Category']]))
+    tail_cats_chr <- intersect('Other', raw_cats_chr)
+    sub_cats_chr  <- c(setdiff(raw_cats_chr, tail_cats_chr), tail_cats_chr)
+
+    n_aus_sum  <- sum(parent_tb[['Aus_Total']], na.rm = TRUE)
+    n_intl_sum <- sum(parent_tb[['Intl_Total']], na.rm = TRUE)
+    n_act      <- sum(!parent_tb[['Aus_Already_Assessed']], na.rm = TRUE)
+    n_eff      <- sum(parent_tb[['Eff_Total']] > 0L, na.rm = TRUE)
+
+    if (p_idx > 1L) cat(make_page_break_md_chr())
+    parent_num_1L <- if (nzchar(sec_prefix_1L)) sprintf('%s.%d', sec_prefix_1L, p_idx) else sprintf('%d.', p_idx)
+    parent_hdr_1L <- if (include_nums_lgl) sprintf('# %s %s\n\n', parent_num_1L, parent_1L) else sprintf('# %s\n\n', parent_1L)
+    cat(parent_hdr_1L)
+
+    ps_row <- if (!is.null(parent_summary_tb) && is.data.frame(parent_summary_tb)) {
+      dplyr::filter(parent_summary_tb, .data[['PF_Parent_Category']] == parent_1L)
+    } else {
+      NULL
+    }
+
+    if (!is.null(ps_row) && nrow(ps_row) == 1L) {
+      n_aus_u  <- ps_row[['Aus_Unique_Comp_N']][1L]
+      n_intl_u <- ps_row[['Intl_Unique_Comp_N']][1L]
+      n_aus_p  <- ps_row[['Aus_Unique_Papers_N']][1L]
+      n_intl_p <- ps_row[['Intl_Unique_Papers_N']][1L]
+      overlap_note_1L <- if (n_aus_sum != n_aus_u || n_intl_sum != n_intl_u) {
+        sprintf(' (sum across sub-categories: %d Aus, %d Intl)', n_aus_sum, n_intl_sum)
+      } else {
+        ''
+      }
+      cat(sprintf(
+        '**Chapter Summary:** %d sub-categories | %d sub-category strata (%d active candidates without high quality Australian economic evaluation; %d with effectiveness synthesis) | %d unique Australian (%d studies) and %d unique International (%d studies) high quality cost-effectiveness comparisons%s.\n\n',
+        length(sub_cats_chr), nrow(parent_tb), n_act, n_eff,
+        n_aus_u, n_aus_p, n_intl_u, n_intl_p, overlap_note_1L
+      ))
+    } else {
+      cat(sprintf(
+        '**Chapter Summary:** %d sub-categories | %d sub-category strata (%d active candidates without high quality Australian economic evaluation; %d with effectiveness synthesis) | %d Australian and %d International high quality cost-effectiveness comparison entries (summed across sub-categories).\n\n',
+        length(sub_cats_chr), nrow(parent_tb), n_act, n_eff, n_aus_sum, n_intl_sum
+      ))
+    }
+
+    for (s_idx in seq_along(sub_cats_chr)) {
+      pf_1L  <- sub_cats_chr[s_idx]
+      cat_tb <- dplyr::filter(parent_tb, .data[['PF_Category']] == pf_1L)
+
+      sub_num_1L <- if (nzchar(sec_prefix_1L)) sprintf('%s.%d.%d', sec_prefix_1L, p_idx, s_idx) else sprintf('%d.%d', p_idx, s_idx)
+      sub_hdr_1L <- if (include_nums_lgl) sprintf('\n\n## %s %s\n\n', sub_num_1L, pf_1L) else sprintf('\n\n## %s\n\n', pf_1L)
+      cat(sub_hdr_1L)
+
+      cat(sprintf(
+        '**Sub-category Summary:** %d unique strata (%d active candidates without high quality Australian economic evaluation; %d with effectiveness synthesis) | %d Australian and %d International high quality cost-effectiveness comparisons.\n\n',
+        nrow(cat_tb),
+        sum(!cat_tb[['Aus_Already_Assessed']], na.rm = TRUE),
+        sum(cat_tb[['Eff_Total']] > 0L, na.rm = TRUE),
+        sum(cat_tb[['Aus_Total']], na.rm = TRUE),
+        sum(cat_tb[['Intl_Total']], na.rm = TRUE)
+      ))
+
+      tbl_seq_idx <- render_intv_subsections(
+        cat_tb,
+        heading_prefix_1L = '###',
+        context_lbl_1L    = pf_1L,
+        bkm_prefix_1L     = sprintf('eag_%02d_%02d', p_idx, s_idx),
+        parent_num_1L     = sub_num_1L,
+        tbl_seq_idx       = tbl_seq_idx
+      )
+    }
+  }
+} else {
+  all_cats_chr  <- sort(unique(menu_tb[['PF_Category']]))
+  tail_cats_chr <- intersect('Other', all_cats_chr)
+  pf_cats_chr   <- c(setdiff(all_cats_chr, tail_cats_chr), tail_cats_chr)
+
+  for (chap_idx in seq_along(pf_cats_chr)) {
+    pf_1L  <- pf_cats_chr[chap_idx]
+    cat_tb <- dplyr::filter(menu_tb, .data[['PF_Category']] == pf_1L)
+
+    if (chap_idx > 1L) cat(make_page_break_md_chr())
+    flat_num_1L <- if (nzchar(sec_prefix_1L)) sprintf('%s.%d', sec_prefix_1L, chap_idx) else sprintf('%d.', chap_idx)
+    flat_hdr_1L <- if (include_nums_lgl) sprintf('# %s %s\n\n', flat_num_1L, pf_1L) else sprintf('# %s\n\n', pf_1L)
+    cat(flat_hdr_1L)
+
+    cat(sprintf(
+      '**Chapter Summary:** %d unique strata (%d active candidates without high quality Australian economic evaluation; %d with effectiveness synthesis) | %d Australian and %d International high quality cost-effectiveness comparisons.\n\n',
+      nrow(cat_tb),
+      sum(!cat_tb[['Aus_Already_Assessed']], na.rm = TRUE),
+      sum(cat_tb[['Eff_Total']] > 0L, na.rm = TRUE),
+      sum(cat_tb[['Aus_Total']], na.rm = TRUE),
+      sum(cat_tb[['Intl_Total']], na.rm = TRUE)
+    ))
+
+    tbl_seq_idx <- render_intv_subsections(
+      cat_tb,
+      heading_prefix_1L = '##',
+      context_lbl_1L    = pf_1L,
+      bkm_prefix_1L     = sprintf('eag_%02d', chap_idx),
+      parent_num_1L     = flat_num_1L,
+      tbl_seq_idx       = tbl_seq_idx
+    )
   }
 }
 ```

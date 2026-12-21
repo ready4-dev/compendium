@@ -1,0 +1,121 @@
+---
+params:
+  bundle_rds_1L: ""
+  include_heading_nums_1L_lgl: false
+  include_table_captions_1L_lgl: true
+  caption_style_1L_chr: "Caption"
+  table_pre_label_1L_chr: "Table 2-"
+  table_post_label_1L_chr: ": "
+  restart_seq_1L_lgl: true
+  table_font_1L_chr: "Arial Narrow"
+  table_font_size_dbl: 6
+  table_header_bg_1L_chr: "#00384E"
+  table_width_in_dbl: 10.72
+  include_code_legend_1L_lgl: true
+output:
+  word_document:
+    toc: false
+    number_sections: false
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk[['set']](echo = FALSE, message = FALSE, warning = FALSE)
+eff_bundle_ls     <- readRDS(params[['bundle_rds_1L']])
+eff_long_tb       <- eff_bundle_ls[['eff_long_tb']]
+codebook_tb       <- eff_bundle_ls[['codebook_tb']]
+parent_summary_tb <- eff_bundle_ls[['parent_summary_tb']]
+is_docx_lgl       <- identical(knitr::opts_knit[['get']]('rmarkdown.pandoc.to'), 'docx')
+```
+
+```{r eff-chapters, results='asis'}
+include_nums_lgl <- isTRUE(params[['include_heading_nums_1L_lgl']])
+tbl_seq_idx      <- 0L
+
+parents_tb <- eff_long_tb %>%
+  dplyr::distinct(.data[['PF_Parent_Category']], .data[['Parent_Order']]) %>%
+  dplyr::arrange(dplyr::coalesce(.data[['Parent_Order']], 999L), .data[['PF_Parent_Category']])
+
+for (p_idx in seq_len(nrow(parents_tb))) {
+  parent_1L <- parents_tb[['PF_Parent_Category']][p_idx]
+  parent_tb <- dplyr::filter(eff_long_tb, .data[['PF_Parent_Category']] == parent_1L)
+
+  raw_cats_chr  <- sort(unique(parent_tb[['PF_Category']]))
+  tail_cats_chr <- intersect('Other', raw_cats_chr)
+  sub_cats_chr  <- c(setdiff(raw_cats_chr, tail_cats_chr), tail_cats_chr)
+
+  if (p_idx > 1L) cat('\n\n```{=openxml}\n<w:p><w:r><w:br w:type="page"/></w:r></w:p>\n```\n\n')
+  if (include_nums_lgl) {
+    cat(sprintf('# %d. %s\n\n', p_idx, parent_1L))
+  } else {
+    cat(sprintf('# %s\n\n', parent_1L))
+  }
+
+  ps_row <- dplyr::filter(parent_summary_tb, .data[['PF_Parent_Category']] == parent_1L)
+  if (nrow(ps_row) == 1L) {
+    overlap_note_1L <- if (ps_row[['Sum_Sub_N']][1L] != ps_row[['Unique_Rows_N']][1L]) {
+      sprintf(' (%d row entries across sub-categories due to multi-category mapping)', ps_row[['Sum_Sub_N']][1L])
+    } else {
+      ''
+    }
+    cat(sprintf(
+      '**Chapter Summary:** %d sub-categories | %d unique effectiveness evidence records%s | Effective: %d Yes, %d No, %d Uncertain.\n\n',
+      length(sub_cats_chr),
+      ps_row[['Unique_Rows_N']][1L],
+      overlap_note_1L,
+      ps_row[['Unique_Yes_N']][1L],
+      ps_row[['Unique_No_N']][1L],
+      ps_row[['Unique_Unc_N']][1L]
+    ))
+  }
+
+  for (s_idx in seq_along(sub_cats_chr)) {
+    pf_1L  <- sub_cats_chr[s_idx]
+    cat_tb <- dplyr::filter(parent_tb, .data[['PF_Category']] == pf_1L)
+
+    if (include_nums_lgl) {
+      cat(sprintf('\n\n## %d.%d %s\n\n', p_idx, s_idx, pf_1L))
+    } else {
+      cat(sprintf('\n\n## %s\n\n', pf_1L))
+    }
+
+    n_yes <- sum(cat_tb[['Effective']] == 'Yes', na.rm = TRUE)
+    n_no  <- sum(cat_tb[['Effective']] == 'No', na.rm = TRUE)
+    n_unc <- sum(grepl('uncertain', cat_tb[['Effective']], ignore.case = TRUE), na.rm = TRUE)
+    cat(sprintf(
+      '*Evidence records: %d | Effective: %d Yes, %d No, %d Uncertain*\n\n',
+      nrow(cat_tb), n_yes, n_no, n_unc
+    ))
+
+    ft <- make_eff_evidence_ft(
+      sub_tb           = cat_tb,
+      font_1L          = params[['table_font_1L_chr']],
+      font_size_dbl    = as.numeric(params[['table_font_size_dbl']]),
+      header_bg_1L     = params[['table_header_bg_1L_chr']],
+      target_width_dbl = as.numeric(params[['table_width_in_dbl']])
+    )
+
+    if (!is.null(ft)) {
+      if (isTRUE(params[['include_table_captions_1L_lgl']]) && is_docx_lgl) {
+        tbl_seq_idx <- tbl_seq_idx + 1L
+        cat(make_table_caption_ooxml_chr(
+          caption_1L         = pf_1L,
+          seq_num_1L_int     = tbl_seq_idx,
+          bookmark_1L        = sprintf('eff_%02d_%02d', p_idx, s_idx),
+          caption_style_1L   = params[['caption_style_1L_chr']],
+          pre_label_1L       = params[['table_pre_label_1L_chr']],
+          post_label_1L      = params[['table_post_label_1L_chr']],
+          bkm_id_1L_int      = 95000L + tbl_seq_idx,
+          seq_restart_1L_lgl = isTRUE(params[['restart_seq_1L_lgl']]) && tbl_seq_idx == 1L
+        ))
+      }
+      cat('\n\n')
+      cat(knitr::knit_print(ft))
+      cat('\n\n')
+    }
+
+    if (isTRUE(params[['include_code_legend_1L_lgl']])) {
+      write_eff_code_legend_md(cat_tb, codebook_tb)
+    }
+  }
+}
+```
