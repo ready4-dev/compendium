@@ -1,0 +1,337 @@
+
+---
+title: "Value Catalogue"
+params:
+  bundle_rds_1L: ""
+  include_table_captions_1L_lgl: true
+  caption_style_1L_chr: "Caption"
+  table_pre_label_1L_chr: "Table "
+  table_post_label_1L_chr: ": "
+  table_font_1L_chr: "Arial Narrow"
+  table_header_bg_1L_chr: "#00384E"
+  table_width_in_dbl: 7.07
+  nya_label_1L_chr: "Not yet assessed (NYA)"
+output:
+  word_document:
+    toc: false
+    number_sections: false
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk[['set']](echo = FALSE, message = FALSE, warning = FALSE)
+vc_ls           <- readRDS(params[['bundle_rds_1L']])
+pages_tb        <- vc_ls[['pages_tb']]
+aus_pf_long_tb  <- vc_ls[['aus_pf_long_tb']]
+intl_pf_long_tb <- vc_ls[['intl_pf_long_tb']]
+eff_long_tb     <- vc_ls[['eff_long_tb']]
+codebook_tb     <- vc_ls[['codebook_tb']]
+is_docx_lgl     <- identical(knitr::opts_knit[['get']]('rmarkdown.pandoc.to'), 'docx')
+tbl_seq_idx     <- 0L
+codebook_tb <- vc_ls[['codebook_tb']]
+fcb_raw_tb  <- vc_ls[['filtered_cb_tb']]
+cb_lookup_tb <- if (is.data.frame(fcb_raw_tb) && nrow(fcb_raw_tb) > 0L) {
+  fcb_norm_tb <- fcb_raw_tb %>%
+    dplyr::mutate(
+      Domain = dplyr::case_when(
+        grepl('^SPT codes', .data[['Code_Group']], ignore.case = TRUE)            ~ 'Intervention Type',
+        grepl('^Disorder codes', .data[['Code_Group']], ignore.case = TRUE)       ~ 'Disorder',
+        grepl('^Population age codes', .data[['Code_Group']], ignore.case = TRUE) ~ 'Population',
+        grepl('^Severity codes', .data[['Code_Group']], ignore.case = TRUE)       ~ 'Severity',
+        TRUE                                                                      ~ .data[['Code_Group']]
+      )
+    ) %>%
+    dplyr::select('Domain', 'Code', 'Label')
+  dplyr::bind_rows(fcb_norm_tb, codebook_tb) %>%
+    dplyr::mutate(.k = stringr::str_to_upper(stringr::str_squish(as.character(.data[['Code']])))) %>%
+    dplyr::distinct(.data[['Domain']], .data[['.k']], .keep_all = TRUE) %>%
+    dplyr::select(-'.k')
+} else {
+  codebook_tb
+}
+
+
+xml_esc <- function(x) {
+  x <- gsub('&', '&amp;', x, fixed = TRUE)
+  x <- gsub('<', '&lt;',  x, fixed = TRUE)
+  gsub('>', '&gt;', x, fixed = TRUE)
+}
+
+emit_caption <- function(label_1L, bkm_1L) {
+  if (!isTRUE(params[['include_table_captions_1L_lgl']]) || !is_docx_lgl) return(invisible(NULL))
+  tbl_seq_idx <<- tbl_seq_idx + 1L
+  args_ls <- list(
+    caption_1L       = label_1L,
+    seq_num_1L_int   = tbl_seq_idx,
+    bookmark_1L      = bkm_1L,
+    caption_style_1L = params[['caption_style_1L_chr']],
+    pre_label_1L     = params[['table_pre_label_1L_chr']],
+    post_label_1L    = params[['table_post_label_1L_chr']],
+    bkm_id_1L_int    = 98000L + tbl_seq_idx
+  )
+  cat(do.call(make_table_caption_ooxml_chr, args_ls))
+  cat('\n\n')
+}
+
+emit_page_break <- function() {
+  cat('\n\n```{=openxml}\n<w:p><w:r><w:br w:type="page"/></w:r></w:p>\n```\n\n')
+}
+
+emit_spacer <- function(pt_1L = 12L) {
+  if (!is_docx_lgl) { cat('\n\n'); return(invisible(NULL)) }
+  line_tw <- as.integer(round(pt_1L * 20L))
+  cat(sprintf(
+    '\n\n```{=openxml}\n<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="%d" w:lineRule="exact"/></w:pPr></w:p>\n```\n\n',
+    line_tw
+  ))
+}
+
+emit_fm_heading <- function(label_1L) {
+  if (!is_docx_lgl) { cat(sprintf('# %s\n\n', label_1L)); return(invisible(NULL)) }
+  font_esc <- xml_esc(params[['table_font_1L_chr']])
+  col_hex  <- sub('^#', '', params[['table_header_bg_1L_chr']])
+  cat(sprintf(
+    '\n\n```{=openxml}\n<w:p><w:pPr><w:keepNext/><w:spacing w:before="0" w:after="160"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="%s" w:hAnsi="%s" w:cs="%s"/><w:b/><w:color w:val="%s"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr><w:t>%s</w:t></w:r></w:p>\n```\n\n',
+    font_esc, font_esc, font_esc, col_hex, xml_esc(label_1L)
+  ))
+}
+
+emit_word_field <- function(instr_1L, placeholder_1L) {
+  if (!is_docx_lgl) { cat(sprintf('*[%s]*\n\n', placeholder_1L)); return(invisible(NULL)) }
+  cat(sprintf(
+    '\n\n```{=openxml}\n<w:p><w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve">%s</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:i/><w:color w:val="64748B"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t>%s</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>\n```\n\n',
+    instr_1L, xml_esc(placeholder_1L)
+  ))
+}
+
+emit_bookmark_anchor <- function(bkm_name_1L, bkm_id_1L_int) {
+  if (!is_docx_lgl) return(invisible(NULL))
+  cat(sprintf(
+    '\n\n```{=openxml}\n<w:bookmarkStart w:id="%d" w:name="%s"/><w:bookmarkEnd w:id="%d"/>\n```\n\n',
+    as.integer(bkm_id_1L_int), bkm_name_1L, as.integer(bkm_id_1L_int)
+  ))
+}
+```
+
+```{r front-matter-pages, results='asis'}
+# End Page 1 (Title page: just "Value Catalogue")
+emit_page_break()
+
+# Page 2: Acknowledgements (Heading 2 so it stays unnumbered)
+cat('## Acknowledgements\n\n')
+cat('*[Insert acknowledgements, funding details, advisory group members, and contributor credits here after rendering to Word.]*\n\n')
+emit_page_break()
+
+# Page 3: Table of Contents (live Word field; heading excluded from TOC itself)
+emit_fm_heading('Table of Contents')
+emit_word_field(
+  ' TOC \\o "1-3" \\h \\z \\u ',
+  'Update fields in Word (accept prompt on open, or press Ctrl+A then F9) to populate the Table of Contents.'
+)
+emit_page_break()
+
+# Page 4+: List of Tables (live Word field pulling every SEQ Table caption)
+emit_fm_heading('List of Tables')
+emit_word_field(
+  ' TOC \\h \\z \\c "Table" ',
+  'Update fields in Word (accept prompt on open, or press Ctrl+A then F9) to populate the List of Tables.'
+)
+emit_page_break()
+```
+
+# About this version of the Value Catalogue
+
+*[Insert version notes, release date, and authorship details here after rendering to Word.]*
+
+```{r intro-summary, results='asis'}
+aud <- vc_ls[['audit_ls']]
+cat(sprintf(
+  '**Scope summary:** %d Australian high-quality intervention profiles (%d comparisons across %d studies; Healthcare or Payer perspective; CUA > CBA > ROI, QALY > DALY), excluding %d active reviewer-algorithm disagreement comparison(s). Context summaries draw on %d international high-quality comparisons (%d studies; %d active disagreements excluded) and %d clinical effectiveness evidence records.\n\n',
+  aud[['aus_included_pages_n']],
+  aud[['aus_included_comps_n']],
+  aud[['aus_included_papers_n']],
+  dplyr::coalesce(aud[['aus_conflicts_dropped_n']], 0L),
+  aud[['intl_dedup_n']],
+  aud[['intl_dedup_papers_n']],
+  dplyr::coalesce(aud[['intl_conflicts_dropped_n']], 0L),
+  aud[['eff_long_rows_n']]
+))
+```
+
+## Colour-Coding Legend
+
+```{r intro-legend, results='asis'}
+emit_caption('Value in Mind assessment colour-coding legend', 'vc_intro_legend')
+cat(knitr::knit_print(make_vc_legend_ft(
+  font_1L          = params[['table_font_1L_chr']],
+  header_bg_1L     = params[['table_header_bg_1L_chr']],
+  target_width_dbl = as.numeric(params[['table_width_in_dbl']])
+)))
+cat('\n\n')
+emit_spacer(12L)
+```
+
+## Codebook of Terms Used in This Document
+
+```{r intro-codebook, results='asis'}
+fcb_tb <- vc_ls[['filtered_cb_tb']]
+if (!is.null(fcb_tb) && nrow(fcb_tb) > 0L) {
+  emit_caption('Codebook of classification and assessment codes used in this Value Catalogue', 'vc_intro_codebook')
+  cat(knitr::knit_print(make_vc_codebook_ft(
+    filtered_cb_tb   = fcb_tb,
+    font_1L          = params[['table_font_1L_chr']],
+    header_bg_1L     = params[['table_header_bg_1L_chr']],
+    target_width_dbl = as.numeric(params[['table_width_in_dbl']])
+  )))
+  cat('\n\n')
+}
+```
+
+```{r catalogue-pages, results='asis'}
+parents_tb <- pages_tb %>%
+  dplyr::distinct(.data[['Parent_Order']], .data[['PF_Parent_Category']]) %>%
+  dplyr::arrange(.data[['Parent_Order']], .data[['PF_Parent_Category']])
+
+tw_dbl <- as.numeric(params[['table_width_in_dbl']])
+
+for (p_i in seq_len(nrow(parents_tb))) {
+  parent_1L <- parents_tb[['PF_Parent_Category']][p_i]
+  p_pages   <- dplyr::filter(pages_tb, .data[['PF_Parent_Category']] == parent_1L)
+  subs_chr  <- unique(p_pages[['PF_Category']])
+
+  emit_page_break()
+  cat(sprintf('# %s\n\n', parent_1L))
+
+  for (s_i in seq_along(subs_chr)) {
+    sub_1L  <- subs_chr[s_i]
+    s_pages <- dplyr::filter(p_pages, .data[['PF_Category']] == sub_1L)
+
+    if (s_i > 1L) emit_page_break()
+    cat(sprintf('## %s\n\n', sub_1L))
+
+    for (k in seq_len(nrow(s_pages))) {
+      intv_1L <- s_pages[['Intervention_Name']][k]
+      bkm_1L  <- s_pages[['Bookmark_ID']][k]
+      bkm_id  <- s_pages[['Bkm_Num_Int']][k]
+
+      if (k > 1L) emit_page_break()
+      emit_bookmark_anchor(bkm_1L, bkm_id)
+      cat(sprintf('### %s\n\n', intv_1L))
+
+      intv_tb <- dplyr::filter(aus_pf_long_tb, .data[['Intervention_Name']] == intv_1L)
+
+      # Table 1: Intervention Description
+      emit_caption(paste0('Intervention description \u2014 ', intv_1L), paste0(bkm_1L, '_t1'))
+      ft1 <- make_vc_description_ft(
+        intv_tb          = intv_tb,
+        codebook_tb      = cb_lookup_tb,
+        font_1L          = params[['table_font_1L_chr']],
+        header_bg_1L     = params[['table_header_bg_1L_chr']],
+        target_width_dbl = tw_dbl
+        )
+      cat(knitr::knit_print(ft1))
+      cat('\n\n')
+      emit_spacer(12L)
+
+      # Table 2: Value in Mind Assessment + Comparator Footnotes
+      emit_caption(paste0('Value in Mind assessment \u2014 ', intv_1L), paste0(bkm_1L, '_t2'))
+      t2_ls <- make_vc_assessment_ls(
+        intv_tb          = intv_tb,
+        font_1L          = params[['table_font_1L_chr']],
+        header_bg_1L     = params[['table_header_bg_1L_chr']],
+        target_width_dbl = tw_dbl,
+        nya_label_1L     = params[['nya_label_1L_chr']]
+      )
+      cat(knitr::knit_print(t2_ls[['ft']]))
+      cat('\n\n')
+      emit_spacer(4L)
+      cat(paste0('*', paste(t2_ls[['footnotes_chr']], collapse = '  \n'), '*\n\n'))
+      emit_spacer(12L)
+
+      # Table 3: Context - Other Assessments (for PF category and intervention type)
+      emit_caption(
+        paste0('Context \u2013 other assessments (for PF category and intervention type) \u2014 ', intv_1L),
+        paste0(bkm_1L, '_t3')
+      )
+      ft3 <- make_vc_context_ft(
+        intv_tb          = intv_tb,
+        intl_pf_long_tb  = intl_pf_long_tb,
+        eff_long_tb      = eff_long_tb,
+        codebook_tb      = cb_lookup_tb,
+        font_1L          = params[['table_font_1L_chr']],
+        header_bg_1L     = params[['table_header_bg_1L_chr']],
+        target_width_dbl = tw_dbl
+        )
+      cat(knitr::knit_print(ft3))
+      cat('\n\n')
+      emit_spacer(4L)
+
+      spt_note_1L <- if (isTRUE(attr(ft3, 'has_spt_rows'))) {
+        'Intervention-type rows reflect evidence tagged with that code within this entry\u2019s mapped PF categories.'
+      } else {
+        'No specific intervention type (SPT) code is recorded for this entry; only Planning Framework category rows are shown.'
+      }
+      cat(sprintf(
+        '*Context notes: %s International HQ CE uses one finding per comparison per study (hierarchy: CUA > CBA > ROI > CEA; QALY > DALY), excluding active reviewer-algorithm disagreements when enabled. Clinical effectiveness counts reflect all matching evidence records.*\n\n',
+        spt_note_1L
+      ))
+    }
+  }
+}
+```
+
+```{r index-section, results='asis'}
+emit_page_break()
+cat('# Index of Included Interventions\n\n')
+cat('*Update fields in Word (Ctrl+A then F9) if page numbers display as dashes.*\n\n')
+
+tw_dbl <- as.numeric(params[['table_width_in_dbl']])
+
+# Index 1: By Intervention Name (A-Z)
+cat('## Index by Intervention Name\n\n')
+idx1_df <- vc_ls[['idx_by_name_tb']]
+names(idx1_df) <- c('Intervention', 'PF Category / Sub-category', 'Population Needs (Disorder | Severity | Age)', 'Page')
+emit_caption('Index of included interventions by name', 'vc_idx_name')
+cat(knitr::knit_print(make_vc_index_ft(
+  idx1_df,
+  col_widths_dbl = round(tw_dbl * c(0.36, 0.25, 0.31, 0.08), 2),
+  font_1L        = params[['table_font_1L_chr']],
+  header_bg_1L   = params[['table_header_bg_1L_chr']]
+)))
+cat('\n\n')
+
+# Index 2: By PF Category / Sub-category
+emit_page_break()
+cat('## Index by Planning Framework Category and Sub-category\n\n')
+idx2_df <- dplyr::select(vc_ls[['idx_by_pf_tb']], -dplyr::any_of('Parent_Order'))
+names(idx2_df) <- c('PF Parent Category', 'PF Sub-category', 'Intervention', 'Page')
+emit_caption('Index of included interventions by Planning Framework category', 'vc_idx_pf')
+cat(knitr::knit_print(make_vc_index_ft(
+  idx2_df,
+  col_widths_dbl = round(tw_dbl * c(0.28, 0.24, 0.40, 0.08), 2),
+  font_1L        = params[['table_font_1L_chr']],
+  header_bg_1L   = params[['table_header_bg_1L_chr']]
+)))
+cat('\n\n')
+
+# Index 3: By Population Needs Groups (Disorder, Severity, Age Group)
+emit_page_break()
+cat('## Index by Population Needs Group\n\n')
+pop_all_tb <- vc_ls[['idx_by_pop_tb']]
+for (dom_1L in c('Disorder', 'Severity', 'Age Group')) {
+  sub_p <- dplyr::filter(pop_all_tb, .data[['Pop_Domain']] == dom_1L) %>%
+    dplyr::select(-dplyr::any_of('Pop_Domain'))
+  if (nrow(sub_p) == 0L) next
+  names(sub_p) <- c(dom_1L, 'Intervention', 'PF Sub-category', 'Page')
+  cat(sprintf('### By %s\n\n', dom_1L))
+  emit_caption(sprintf('Index of included interventions by %s', tolower(dom_1L)),
+               paste0('vc_idx_pop_', gsub('[^a-z]', '', tolower(dom_1L))))
+  cat(knitr::knit_print(make_vc_index_ft(
+    sub_p,
+    col_widths_dbl = round(tw_dbl * c(0.20, 0.44, 0.28, 0.08), 2),
+    font_1L        = params[['table_font_1L_chr']],
+    header_bg_1L   = params[['table_header_bg_1L_chr']]
+  )))
+  cat('\n\n')
+  emit_spacer(10L)
+}
+```

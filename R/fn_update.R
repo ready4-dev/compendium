@@ -799,3 +799,60 @@ update_to_normalized_list <- function(patterns_ls) {
     }
   )
 }
+
+#' Convert [[PAGEREF:...]] Markers into Live Word PAGEREF Fields & Enable updateFields
+#' @export
+update_vc_pageref_and_fields <- function(docx_path_1L) {
+  stopifnot(file.exists(docx_path_1L))
+  tmp_dir_1L <- tempfile("vc_ooxml_")
+  dir.create(tmp_dir_1L, recursive = TRUE)
+  on.exit(unlink(tmp_dir_1L, recursive = TRUE, force = TRUE), add = TRUE)
+
+  officer::unpack_folder(file = docx_path_1L, folder = tmp_dir_1L)
+
+  # 1. Replace [[PAGEREF:bookmark]] text runs with real OOXML w:fldSimple PAGEREF fields
+  doc_xml_1L <- file.path(tmp_dir_1L, "word", "document.xml")
+  dx <- xml2::read_xml(doc_xml_1L)
+  ns <- xml2::xml_ns(dx)
+
+  run_nodes <- xml2::xml_find_all(dx, ".//w:r[contains(., '[[PAGEREF:')]", ns = ns)
+  n_replaced <- 0L
+  for (nd in run_nodes) {
+    txt_1L <- stringr::str_squish(xml2::xml_text(nd))
+    m <- regexec("^\\[\\[PAGEREF:([A-Za-z0-9_]+)\\]\\]$", txt_1L)
+    hits <- regmatches(txt_1L, m)[[1L]]
+    if (length(hits) == 2L) {
+      bkm_1L <- hits[2L]
+      rpr_nd <- xml2::xml_find_first(nd, "./w:rPr", ns = ns)
+      rpr_xml_1L <- if (!inherits(rpr_nd, "xml_missing")) as.character(rpr_nd) else ""
+      frag_1L <- paste0(
+        '<root xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+        '<w:fldSimple w:instr=" PAGEREF ', bkm_1L, ' \\h ">',
+        '<w:r>', rpr_xml_1L, '<w:t>\u2014</w:t></w:r>',
+        '</w:fldSimple></root>'
+      )
+      new_nd <- xml2::xml_children(xml2::read_xml(frag_1L))[[1L]]
+      xml2::xml_replace(nd, new_nd)
+      n_replaced <- n_replaced + 1L
+    }
+  }
+  xml2::write_xml(dx, doc_xml_1L)
+
+  # 2. Enable <w:updateFields w:val="true"/> in word/settings.xml
+  set_xml_1L <- file.path(tmp_dir_1L, "word", "settings.xml")
+  if (file.exists(set_xml_1L)) {
+    sx <- xml2::read_xml(set_xml_1L)
+    sns <- xml2::xml_ns(sx)
+    uf_nd <- xml2::xml_find_first(sx, ".//w:updateFields", ns = sns)
+    if (inherits(uf_nd, "xml_missing")) {
+      xml2::xml_add_child(sx, "w:updateFields", "w:val" = "true")
+    } else {
+      xml2::xml_set_attr(uf_nd, "w:val", "true")
+    }
+    xml2::write_xml(sx, set_xml_1L)
+  }
+
+  officer::pack_folder(folder = tmp_dir_1L, target = docx_path_1L)
+  invisible(n_replaced)
+}
+

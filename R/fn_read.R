@@ -230,3 +230,65 @@ read_effectiveness_detail_ls <- function(
     parent_summary_tb = parent_summary_tb
   )
 }
+
+#' Read All 7 Classification Domains Cleanly from Note_and_Codes_FINAL.xlsx
+#'
+#' Dynamically locates each section header inside the "Notes & Codes" sheet so
+#' cross-section tokens (`MIXED`, `NS`, `UNCLEAR`) never collide and Population
+#' other codes stop cleanly before the Disorder section.
+#'
+#' @param nc_xlsx_1L Path to `Note_and_Codes_FINAL.xlsx`.
+#' @return Tibble with columns `Code_Group`, `Code`, and `Label`.
+#' @export
+read_vc_codebook_tb <- function(nc_xlsx_1L) {
+  stopifnot(file.exists(nc_xlsx_1L))
+
+  nc_raw_tb <- readxl::read_xlsx(
+    nc_xlsx_1L,
+    sheet        = "Notes & Codes",
+    col_names    = FALSE,
+    col_types    = "text",
+    .name_repair = "minimal"
+  )
+  norm_cell <- function(x) {
+    stringr::str_squish(gsub("[\r\n]+", " ", dplyr::coalesce(as.character(x), "")))
+  }
+  c1_chr <- norm_cell(nc_raw_tb[[1L]])
+  c2_chr <- norm_cell(nc_raw_tb[[2L]])
+  hdr_i  <- which(nzchar(c1_chr) & !nzchar(c2_chr))
+
+  find_row <- function(pat_1L, fallback_i) {
+    hit <- hdr_i[grepl(pat_1L, c1_chr[hdr_i], ignore.case = TRUE)]
+    if (length(hit) > 0L) hit[1L] else fallback_i
+  }
+
+  r_spt <- find_row("^SPT codes",                  39L)
+  r_fa  <- find_row("^Format A codes",            114L)
+  r_fb  <- find_row("^Format B codes",            127L)
+  r_pa  <- find_row("^Population age codes",      137L)
+  r_po  <- find_row("^Population other codes",    144L)
+  r_dis <- find_row("^Disorder code",             169L)
+  r_sev <- find_row("^Severity code",             217L)
+  r_end <- find_row("^Effectiveness Codes",       246L)
+
+  sections_ls <- list(
+    "Disorder codes"                          = c(r_dis + 1L, r_sev - 1L),
+    "Severity codes"                          = c(r_sev + 1L, r_end - 1L),
+    "Population age codes"                    = c(r_pa  + 1L, r_po  - 1L),
+    "Population other codes"                  = c(r_po  + 1L, r_dis - 1L),
+    "SPT codes"                               = c(r_spt + 1L, r_fa  - 1L),
+    "Format A \u2013 Delivery Modality codes" = c(r_fa  + 1L, r_fb  - 1L),
+    "Format B \u2013 Delivery Arrangement codes" = c(r_fb + 1L, r_pa - 1L)
+  )
+
+  out_ls <- lapply(names(sections_ls), function(grp_1L) {
+    rng  <- sections_ls[[grp_1L]]
+    idx  <- seq.int(max(1L, rng[1L]), min(length(c1_chr), rng[2L]))
+    c1   <- c1_chr[idx]
+    c2   <- c2_chr[idx]
+    keep <- nzchar(c1) & nzchar(c2) & !grepl("^note\\s*:", c1, ignore.case = TRUE)
+    tibble::tibble(Code_Group = grp_1L, Code = c1[keep], Label = c2[keep])
+  })
+
+  dplyr::bind_rows(out_ls)
+}

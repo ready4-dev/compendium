@@ -3900,6 +3900,117 @@ get_varying_features <- function(df_sub, feature_cols_chr) {
   }
 }
 
+#' Decode Pipe/Comma/Semicolon-Delimited Classification Codes Using a Codebook
+#'
+#' Handles both `Domain`/`Code`/`Label` (`b_ls[["codebook_tb"]]`) and
+#' `Code_Group`/`Code`/`Label` (`vc_ls[["filtered_cb_tb"]]` / `read_vc_codebook_tb()`).
+#'
+#' @param vals_chr Character vector of raw code cell values.
+#' @param domain_1L Target domain name (e.g., `"Intervention Type"`, `"Disorder"`, `"Population"`).
+#' @param codebook_tb Codebook tibble (`Domain` or `Code_Group`, `Code`, `Label`).
+#' @param labels_only_1L_lgl If `TRUE`, returns labels only (e.g., `"Psychoeducation"`).
+#'   If `FALSE`, returns `"CODE (Label)"`.
+#' @param skip_tokens_chr Uppercase tokens to exclude (always skips `""`, `"NA"`, `"NO"`).
+#' @return Single semicolon-separated string, or `"\u2014"` when empty.
+#' @export
+get_vc_text_from_codes <- function(
+    vals_chr,
+    domain_1L,
+    codebook_tb        = NULL,
+    labels_only_1L_lgl = FALSE,
+    skip_tokens_chr    = c("NA", "NO", "MIXED")
+) {
+  norm_dashes <- function(x) {
+    stringr::str_replace_all(x, "[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]", "-")
+  }
+
+  raw_chr <- norm_dashes(stringr::str_squish(gsub("[\r\n]+", " ", dplyr::coalesce(as.character(vals_chr), ""))))
+  raw_chr <- raw_chr[nzchar(raw_chr)]
+  if (length(raw_chr) == 0L) return("\u2014")
+
+  # Split compound values such as "NA | PE" or "PE | Mixed: Brief, PE"
+  toks_chr <- unlist(stringr::str_split(raw_chr, "\\s*[,;|]\\s*"))
+  toks_chr <- stringr::str_squish(stringr::str_replace(toks_chr, "(?i)^mixed\\s*:\\s*", ""))
+  skip_up  <- unique(c("", stringr::str_to_upper(skip_tokens_chr)))
+  toks_chr <- unique(toks_chr[!(stringr::str_to_upper(toks_chr) %in% skip_up)])
+  if (length(toks_chr) == 0L) return("\u2014")
+
+  if (is.null(codebook_tb) || !is.data.frame(codebook_tb) || nrow(codebook_tb) == 0L) {
+    return(paste(toks_chr, collapse = "; "))
+  }
+
+  # Match either Domain ("Intervention Type") or Code_Group ("SPT codes")
+  if ("Domain" %in% names(codebook_tb)) {
+    cb_dom <- dplyr::filter(codebook_tb, .data[["Domain"]] == domain_1L)
+  } else if ("Code_Group" %in% names(codebook_tb)) {
+    grp_pat <- switch(
+      domain_1L,
+      "Intervention Type" = "^SPT codes",
+      "Disorder"          = "^Disorder codes",
+      "Population"        = "^Population age codes",
+      "Population other"  = "^Population other codes",
+      "Severity"          = "^Severity codes",
+      "Format A"          = "^Format A",
+      "Format B"          = "^Format B",
+      paste0("^", stringr::str_replace_all(domain_1L, "([.^$|()*+?{}\\[\\]\\\\])", "\\\\\\1"))
+    )
+    cb_dom <- dplyr::filter(codebook_tb, grepl(grp_pat, .data[["Code_Group"]], ignore.case = TRUE))
+  } else {
+    return(paste(toks_chr, collapse = "; "))
+  }
+
+  cb_dom <- dplyr::filter(
+    cb_dom,
+    !is.na(.data[["Label"]]),
+    nzchar(stringr::str_squish(.data[["Label"]])),
+    !grepl("Definition not found", .data[["Label"]], ignore.case = TRUE)
+  )
+
+  # Guard against Format A's "MIXED" delivery-mode text leaking into SPT lookups
+  if (identical(domain_1L, "Intervention Type")) {
+    cb_dom <- dplyr::filter(
+      cb_dom,
+      !(stringr::str_to_upper(stringr::str_squish(.data[["Code"]])) == "MIXED" &
+          grepl("delivery mode", .data[["Label"]], ignore.case = TRUE))
+    )
+  }
+
+  if (nrow(cb_dom) == 0L) return(paste(toks_chr, collapse = "; "))
+
+  cb_dom <- cb_dom %>%
+    dplyr::mutate(
+      .cb_key = norm_dashes(stringr::str_to_upper(stringr::str_squish(as.character(.data[["Code"]])))),
+      .cb_lbl = stringr::str_squish(gsub("[\r\n]+", " ", as.character(.data[["Label"]])))
+    ) %>%
+    dplyr::distinct(.data[[".cb_key"]], .keep_all = TRUE)
+
+  lk <- stats::setNames(cb_dom[[".cb_lbl"]], cb_dom[[".cb_key"]])
+
+  out_chr <- vapply(toks_chr, function(tk) {
+    uk      <- stringr::str_to_upper(tk)
+    uk_base <- sub("\\+$", "", uk)
+    lbl     <- if (uk %in% names(lk)) {
+      lk[[uk]]
+    } else if (uk_base %in% names(lk)) {
+      lk[[uk_base]]
+    } else {
+      NA_character_
+    }
+
+    if (is.na(lbl) || !nzchar(lbl)) {
+      tk
+    } else if (isTRUE(labels_only_1L_lgl)) {
+      lbl
+    } else {
+      sprintf("%s (%s)", tk, lbl)
+    }
+  }, character(1L))
+
+  # Deduplicate case-insensitively while preserving order
+  out_chr <- out_chr[!duplicated(stringr::str_to_lower(out_chr))]
+  paste(out_chr, collapse = "; ")
+}
+
 #' Extract a Character or Numeric Column With Typed Missing Fallback
 #'
 #' @param data_tb Data frame or tibble.

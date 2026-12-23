@@ -1487,6 +1487,145 @@ transform_to_clean_single_desc <- function(desc_chr, extra_prefixes_chr = charac
     transform_to_strip_leading_arm_num()
 }
 
+#' Deduplicate Economic Evaluation Comparisons by Method and Outcome Hierarchy
+#'
+#' @param tb Tibble of HQ economic evaluation comparisons (`aus_hq_tb` or `itl_hq_tb`).
+#' @param perspectives_chr Optional character vector of allowed `Perspective` values
+#'   (`NULL` keeps all perspectives).
+#' @param cua_cba_roi_only_1L_lgl If `TRUE`, restricts to CUA, CBA, or ROI only.
+#' @param one_ee_type_per_study_1L_lgl If `TRUE`, enforces a single highest-ranked
+#'   EE type (`CUA > CBA > ROI`) across each `Paper_id`.
+#' @return Filtered and deduplicated tibble with normalized `.ee_type`, `.outcome_norm`,
+#'   and `.ce_bucket` columns.
+#' @export
+transform_to_dedup_vc_ee_tb <- function(
+    tb,
+    perspectives_chr             = NULL,
+    cua_cba_roi_only_1L_lgl      = TRUE,
+    one_ee_type_per_study_1L_lgl = TRUE
+) {
+  stopifnot(is.data.frame(tb), "Paper_id" %in% names(tb))
+
+  get_col_chr <- function(df, cands_chr) {
+    for (nm in cands_chr) {
+      if (nm %in% names(df)) {
+        return(stringr::str_squish(dplyr::coalesce(as.character(df[[nm]]), "")))
+      }
+    }
+    rep("", nrow(df))
+  }
+
+  out_tb <- tb %>%
+    dplyr::mutate(
+      .row_ord_orig = dplyr::row_number(),
+      .persp_clean  = get_col_chr(., c("Perspective", ".persp_norm")),
+      .ee_raw       = dplyr::coalesce(
+        dplyr::na_if(get_col_chr(., c("Type_of_EE")), ""),
+        dplyr::na_if(get_col_chr(., c("Evaluation_Method")), ""),
+        ""
+      ),
+      .ee_upper     = stringr::str_to_upper(.data[[".ee_raw"]]),
+      .outcome_raw  = stringr::str_to_upper(get_col_chr(., c("Outcome_Measure"))),
+      .stat_upper   = stringr::str_to_upper(get_col_chr(., c("Statistic_Type"))),
+      .ee_type      = dplyr::case_when(
+        grepl("\\bCUA\\b|COST[- ]?UTILITY", .data[[".ee_upper"]])        ~ "CUA",
+        grepl("\\bCBA\\b|COST[- ]?BENEFIT", .data[[".ee_upper"]])        ~ "CBA",
+        grepl("\\bROI\\b|RETURN ON INVEST", .data[[".ee_upper"]])        ~ "ROI",
+        grepl("\\bCEA\\b|COST[- ]?EFFECTIVENESS", .data[[".ee_upper"]])  ~ "CEA",
+        grepl("\\bCMA\\b|COST[- ]?MINIM", .data[[".ee_upper"]])          ~ "CMA",
+        .data[[".outcome_raw"]] %in% c("QALY", "QALYS", "DALY", "DALYS") ~ "CUA",
+        .data[[".stat_upper"]] %in% c("ROI", "BCR")                      ~ "ROI",
+        TRUE                                                             ~ "OTHER"
+      ),
+      .ee_rank      = dplyr::case_when(
+        .data[[".ee_type"]] == "CUA" ~ 1L,
+        .data[[".ee_type"]] == "CBA" ~ 2L,
+        .data[[".ee_type"]] == "ROI" ~ 3L,
+        .data[[".ee_type"]] == "CEA" ~ 4L,
+        .data[[".ee_type"]] == "CMA" ~ 5L,
+        TRUE                         ~ 6L
+      ),
+      .outcome_norm = dplyr::case_when(
+        grepl("QALY", .data[[".outcome_raw"]]) ~ "QALY",
+        grepl("DALY", .data[[".outcome_raw"]]) ~ "DALY",
+        nzchar(.data[[".outcome_raw"]])        ~ .data[[".outcome_raw"]],
+        TRUE                                   ~ ""
+      ),
+      .outcome_rank = dplyr::case_when(
+        .data[[".outcome_norm"]] == "QALY" ~ 1L,
+        .data[[".outcome_norm"]] == "DALY" ~ 2L,
+        TRUE                               ~ 3L
+      ),
+      .persp_rank   = dplyr::case_when(
+        stringr::str_to_lower(.data[[".persp_clean"]]) == "healthcare" ~ 1L,
+        stringr::str_to_lower(.data[[".persp_clean"]]) == "payer"      ~ 2L,
+        stringr::str_to_lower(.data[[".persp_clean"]]) == "societal"   ~ 3L,
+        TRUE                                                           ~ 4L
+      ),
+      .ce_raw_tok   = dplyr::coalesce(
+        dplyr::na_if(get_col_chr(., c("CE_Classification")), ""),
+        dplyr::na_if(get_col_chr(., c("CE Classification")), ""),
+        dplyr::na_if(get_col_chr(., c("CE_Code_Reviewer")), ""),
+        dplyr::na_if(get_col_chr(., c("Cost_Effectiveness_Status")), ""),
+        ""
+      ),
+      .ce_low       = stringr::str_to_lower(.data[[".ce_raw_tok"]]),
+      .ce_bucket    = dplyr::case_when(
+        grepl("not\\s*ce|not\\s+cost[- ]?effective|\\bnce\\b|dominated", .data[[".ce_low"]]) ~ "Not cost-effective",
+        grepl("marginal|borderline", .data[[".ce_low"]])                                     ~ "Marginal",
+        grepl("^ce\\b|cost[- ]?effective|dominant", .data[[".ce_low"]])                      ~ "Cost-effective",
+        TRUE                                                                                 ~ "Uncertain"
+      ),
+      .comp_key_intv = stringr::str_to_lower(stringr::str_squish(get_col_chr(., c("Final_Intervention")))),
+      .comp_key_cmp  = stringr::str_to_lower(stringr::str_squish(dplyr::coalesce(
+        dplyr::na_if(get_col_chr(., c("Final_Comparator")), ""),
+        get_col_chr(., c("Class_Comparator"))
+      )))
+    )
+
+  if (!is.null(perspectives_chr) && length(perspectives_chr) > 0L) {
+    out_tb <- dplyr::filter(
+      out_tb,
+      stringr::str_to_lower(.data[[".persp_clean"]]) %in% stringr::str_to_lower(perspectives_chr)
+    )
+  }
+
+  if (isTRUE(cua_cba_roi_only_1L_lgl)) {
+    out_tb <- dplyr::filter(out_tb, .data[[".ee_type"]] %in% c("CUA", "CBA", "ROI"))
+  }
+
+  if (nrow(out_tb) == 0L) return(out_tb)
+
+  if (isTRUE(one_ee_type_per_study_1L_lgl)) {
+    out_tb <- out_tb %>%
+      dplyr::group_by(.data[["Paper_id"]]) %>%
+      dplyr::filter(.data[[".ee_rank"]] == min(.data[[".ee_rank"]], na.rm = TRUE)) %>%
+      dplyr::ungroup()
+  }
+
+  # One finding per comparison per study: CUA > CBA > ROI, QALY > DALY, Healthcare > Payer
+  out_tb <- out_tb %>%
+    dplyr::mutate(
+      .has_cost_num = as.integer(!is.na(.data[["Incremental_Cost"]])),
+      .has_out_num  = as.integer(!is.na(.data[["Incremental_Outcome"]]))
+    ) %>%
+    dplyr::group_by(.data[["Paper_id"]], .data[[".comp_key_intv"]], .data[[".comp_key_cmp"]]) %>%
+    dplyr::arrange(
+      .data[[".ee_rank"]],
+      .data[[".outcome_rank"]],
+      .data[[".persp_rank"]],
+      dplyr::desc(.data[[".has_out_num"]]),
+      dplyr::desc(.data[[".has_cost_num"]]),
+      .data[[".row_ord_orig"]],
+      .by_group = TRUE
+    ) %>%
+    dplyr::slice(1L) %>%
+    dplyr::ungroup() %>%
+    dplyr::select(-dplyr::any_of(c(".has_cost_num", ".has_out_num", ".ce_low", ".ee_upper")))
+
+  out_tb
+}
+
 #' Deduplicate Evaluation Rows to Unique Analytical Grain Units
 #'
 #' @param .data Data frame or tibble.
@@ -2651,6 +2790,80 @@ transform_to_fill_statistic_type <- function(
         TRUE ~ NA_character_
       )
     )
+}
+
+#' Flag & Drop Rows with Active Reviewer-vs-Algorithm CE Disagreement
+#'
+#' Reuses `compendium::add_ce_conflict_flags_tb()` (and `add_official_ce_qa_tb()`
+#' when `CE_Algo_Fixed` has not yet been attached).
+#'
+#' @export
+transform_to_filter_vc_conflicts_ls <- function(
+    tb,
+    cohort_1L                 = "Australia",
+    algo_verdict_col_1L_chr   = c("CE_Algo_Fixed", "CE_Classification_Algo"),
+    marginal_ce_policy_1L_chr = c("strict", "compatible"),
+    conflict_scope_1L_chr     = c("comparison", "intervention")
+) {
+  algo_verdict_col_1L_chr   <- match.arg(algo_verdict_col_1L_chr)
+  marginal_ce_policy_1L_chr <- match.arg(marginal_ce_policy_1L_chr)
+  conflict_scope_1L_chr     <- match.arg(conflict_scope_1L_chr)
+
+  if (nrow(tb) == 0L) {
+    return(list(kept_tb = tb, dropped_tb = tibble::tibble()))
+  }
+
+  work_tb <- tb
+  if (!(algo_verdict_col_1L_chr %in% names(work_tb))) {
+    if (identical(algo_verdict_col_1L_chr, "CE_Algo_Fixed") &&
+        exists("add_official_ce_qa_tb", mode = "function")) {
+      work_tb <- add_official_ce_qa_tb(work_tb)
+    }
+    if (!(algo_verdict_col_1L_chr %in% names(work_tb))) {
+      stop(
+        sprintf(
+          "[%s] Column `%s` not found after checking `add_official_ce_qa_tb()`. Attach `CE_Algo_Fixed` first or set `algo_verdict_col_1L_chr = \"CE_Classification_Algo\"`.",
+          cohort_1L, algo_verdict_col_1L_chr
+        ),
+        call. = FALSE
+      )
+    }
+  }
+
+  flagged_tb <- add_ce_conflict_flags_tb(
+    tb                        = work_tb,
+    algo_verdict_col_1L_chr   = algo_verdict_col_1L_chr,
+    marginal_ce_policy_1L_chr = marginal_ce_policy_1L_chr
+  )
+
+  if (identical(conflict_scope_1L_chr, "intervention")) {
+    conflict_keys_tb <- flagged_tb %>%
+      dplyr::filter(dplyr::coalesce(.data[["Active_Conflict_lgl"]], FALSE)) %>%
+      dplyr::distinct(.data[["Paper_id"]], .data[[".comp_key_intv"]]) %>%
+      dplyr::mutate(.drop_intv_lgl = TRUE)
+
+    flagged_tb <- flagged_tb %>%
+      dplyr::left_join(conflict_keys_tb, by = c("Paper_id", ".comp_key_intv")) %>%
+      dplyr::mutate(.drop_row_lgl = dplyr::coalesce(.data[[".drop_intv_lgl"]], FALSE)) %>%
+      dplyr::select(-dplyr::any_of(".drop_intv_lgl"))
+  } else {
+    flagged_tb <- dplyr::mutate(flagged_tb, .drop_row_lgl = dplyr::coalesce(.data[["Active_Conflict_lgl"]], FALSE))
+  }
+
+  dropped_tb <- flagged_tb %>%
+    dplyr::filter(.data[[".drop_row_lgl"]]) %>%
+    dplyr::mutate(Cohort = cohort_1L) %>%
+    dplyr::select(dplyr::any_of(c(
+      "Cohort", "Paper_id", "Author_Year", "Final_Intervention", "Final_Comparator",
+      "Perspective", "CE_Classification_Reviewer", "CE_Algo_Verdict_Used",
+      "CE_Algo_Allowable_Used", "Conflict_Type", "Active_Conflict_lgl"
+    )))
+
+  kept_tb <- flagged_tb %>%
+    dplyr::filter(!.data[[".drop_row_lgl"]]) %>%
+    dplyr::select(-dplyr::any_of(".drop_row_lgl"))
+
+  list(kept_tb = kept_tb, dropped_tb = dropped_tb)
 }
 
 #' Flag Rows Requiring Multi-Dimension, Horizon, or Subgroup Expansion

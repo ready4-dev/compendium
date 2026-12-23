@@ -921,6 +921,127 @@ write_validation_workbook <- function(out_xlsx_1L_chr,
   invisible(out_xlsx_1L_chr)
 }
 
+#' Render the Value Catalogue `.docx` Report
+#' @export
+write_value_catalogue_docx <- function(
+    aus_hq_tb,
+    itl_hq_tb,
+    eff_long_tb,
+    codebook_tb                   = NULL,
+    nc_xlsx_1L                    = NULL,
+    name_map_csv_1L               = NULL,
+    conflict_policy_1L_chr        = "drop",
+    algo_verdict_col_1L_chr       = "CE_Algo_Fixed",
+    marginal_ce_policy_1L_chr     = "strict",
+    conflict_scope_1L_chr         = "comparison",
+    apply_conflict_to_intl_1L_lgl = TRUE,
+    rmd_template_1L               = "inst/rmd/value_catalogue.Rmd",
+    target_docx_1L,
+    out_dir_1L,
+    out_file_1L                   = "value_catalogue.docx",
+    heading_shift_1L_int          = 0L,
+    caption_style_1L_chr          = "Caption",
+    table_pre_label_1L_chr        = "Table ",
+    table_post_label_1L_chr       = ": ",
+    table_font_1L_chr             = "Arial Narrow",
+    table_header_bg_1L_chr        = "#00384E",
+    mar_lr_in_dbl                 = 0.60,
+    mar_tb_in_dbl                 = 0.55,
+    landscape_1L_lgl              = FALSE,
+    drop_excluded_1L_lgl          = TRUE,
+    repeat_multi_pf_pages_1L_lgl  = FALSE
+) {
+  stopifnot(file.exists(rmd_template_1L), file.exists(target_docx_1L))
+  dir.create(out_dir_1L, recursive = TRUE, showWarnings = FALSE)
+
+  if (!is.null(name_map_csv_1L) && !file.exists(name_map_csv_1L)) {
+    utils::write.csv(make_vc_name_map_tb(), name_map_csv_1L, row.names = FALSE, na = "")
+  }
+  name_map_tb <- make_vc_name_map_tb(override_csv_1L = name_map_csv_1L)
+
+  vc_ls <- make_value_catalogue_bundle_ls(
+    aus_hq_tb                     = aus_hq_tb,
+    itl_hq_tb                     = itl_hq_tb,
+    eff_long_tb                   = eff_long_tb,
+    codebook_tb                   = codebook_tb,
+    nc_xlsx_1L                    = nc_xlsx_1L,
+    name_map_tb                   = name_map_tb,
+    conflict_policy_1L_chr        = conflict_policy_1L_chr,
+    algo_verdict_col_1L_chr       = algo_verdict_col_1L_chr,
+    marginal_ce_policy_1L_chr     = marginal_ce_policy_1L_chr,
+    conflict_scope_1L_chr         = conflict_scope_1L_chr,
+    apply_conflict_to_intl_1L_lgl = apply_conflict_to_intl_1L_lgl,
+    drop_excluded_1L_lgl          = drop_excluded_1L_lgl,
+    repeat_multi_pf_pages_1L_lgl  = repeat_multi_pf_pages_1L_lgl
+  )
+
+  bundle_out_1L <- file.path(out_dir_1L, "06_value_catalogue_bundle_ls.rds")
+  saveRDS(vc_ls, bundle_out_1L)
+
+  conflicts_tb <- vc_ls[["conflicts_dropped_tb"]]
+  if (is.data.frame(conflicts_tb) && nrow(conflicts_tb) > 0L) {
+    utils::write.csv(
+      conflicts_tb,
+      file.path(out_dir_1L, "vc_conflicts_dropped.csv"),
+      row.names = FALSE, na = ""
+    )
+  }
+
+  cat("=== Value Catalogue Audit ===\n")
+  print(vc_ls[["audit_ls"]])
+
+  ref_docx_1L <- file.path(out_dir_1L, "vc_ref.docx")
+  make_embed_ref_docx(
+    target_docx_1L   = target_docx_1L,
+    ref_out_1L       = ref_docx_1L,
+    landscape_1L_lgl = landscape_1L_lgl
+  )
+
+  page_w_dbl  <- if (isTRUE(landscape_1L_lgl)) 11.693 else 8.268
+  table_w_dbl <- round(page_w_dbl - 2 * mar_lr_in_dbl - 0.03, 2)
+
+  p_args <- if (as.integer(heading_shift_1L_int) != 0L) {
+    paste0("--shift-heading-level-by=", as.integer(heading_shift_1L_int))
+  } else {
+    character(0)
+  }
+
+  out_path_1L <- rmarkdown::render(
+    input         = rmd_template_1L,
+    output_format = rmarkdown::word_document(
+      reference_docx = ref_docx_1L,
+      toc            = FALSE,
+      pandoc_args    = p_args
+    ),
+    output_file   = out_file_1L,
+    output_dir    = out_dir_1L,
+    params        = list(
+      bundle_rds_1L                 = normalizePath(bundle_out_1L, winslash = "/", mustWork = TRUE),
+      include_table_captions_1L_lgl = TRUE,
+      caption_style_1L_chr          = caption_style_1L_chr,
+      table_pre_label_1L_chr        = table_pre_label_1L_chr,
+      table_post_label_1L_chr       = table_post_label_1L_chr,
+      table_font_1L_chr             = table_font_1L_chr,
+      table_header_bg_1L_chr        = table_header_bg_1L_chr,
+      table_width_in_dbl            = table_w_dbl,
+      nya_label_1L_chr              = "Not yet assessed (NYA)"
+    ),
+    quiet         = FALSE
+  )
+
+  update_docx_page_orientation(
+    docx_path_1L     = out_path_1L,
+    landscape_1L_lgl = landscape_1L_lgl,
+    mar_lr_in_dbl    = mar_lr_in_dbl,
+    mar_tb_in_dbl    = mar_tb_in_dbl
+  )
+
+  n_pr <- update_vc_pageref_and_fields(out_path_1L)
+  cat(sprintf("Wired %d live Word PAGEREF fields and enabled w:updateFields.\n", n_pr))
+  print(officer::docx_dim(officer::read_docx(out_path_1L)))
+  invisible(out_path_1L)
+}
+
 #' Export Full Value Catalogue Pipeline CSV, RDS, HTML, and PF Summary Deliverables
 #'
 #' @param classified_tb Classified catalogue tibble.

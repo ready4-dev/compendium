@@ -13295,6 +13295,1032 @@ make_unmatched_ext_audit_tb <- function(master_ci_tb, ext_cost_out_tb) {
     )
 }
 
+
+#' Build the Value Catalogue Data Bundle
+#'
+#' Filters Australian HQ healthcare/payer CUA/CBA/ROI studies, prepares
+#' intervention-level descriptive profiles, Value in Mind scorecard cells,
+#' International HQ CE and Clinical Effectiveness context summaries, and
+#' 3-way Index lookup tables.
+#'
+#' @param aus_hq_tb Australian high-quality economic evaluations tibble.
+#' @param itl_hq_tb International high-quality economic evaluations tibble.
+#' @param eff_long_tb Harmonized effectiveness evidence tibble (`eff_b_ls[["eff_long_tb"]]`).
+#' @param codebook_tb Codebook tibble (`b_ls[["codebook_tb"]]`).
+#' @param drop_excluded_1L_lgl Drop out-of-scope PF categories (e.g., Medications & procedures)?
+#' @param repeat_multi_pf_pages_1L_lgl If `FALSE` (default), each intervention gets
+#'   one page under its primary PF sub-category and is cross-listed in the PF Index.
+#' @return Named list ready to save as `.rds` and render via `value_catalogue.Rmd`.
+#' @export
+make_value_catalogue_bundle_ls <- function(
+    aus_hq_tb,
+    itl_hq_tb,
+    eff_long_tb,
+    codebook_tb                 = NULL,
+    drop_excluded_1L_lgl        = TRUE,
+    repeat_multi_pf_pages_1L_lgl = FALSE,
+    nc_xlsx_1L                   = NULL,
+    name_map_tb                  = NULL,
+    conflict_policy_1L_chr       = c("drop", "keep"),
+    algo_verdict_col_1L_chr      = c("CE_Algo_Fixed", "CE_Classification_Algo"),
+    marginal_ce_policy_1L_chr    = c("strict", "compatible"),
+    conflict_scope_1L_chr        = c("comparison", "intervention"),
+    apply_conflict_to_intl_1L_lgl = TRUE
+) {
+  conflict_policy_1L_chr    <- match.arg(conflict_policy_1L_chr)
+  algo_verdict_col_1L_chr   <- match.arg(algo_verdict_col_1L_chr)
+  marginal_ce_policy_1L_chr <- match.arg(marginal_ce_policy_1L_chr)
+  conflict_scope_1L_chr     <- match.arg(conflict_scope_1L_chr)
+  clean_chr <- function(x) {
+    stringr::str_squish(gsub("[\r\n]+", " ", dplyr::coalesce(as.character(x), "")))
+  }
+  fix_sev_typos <- function(x) {
+    stringr::str_replace_all(x, c("\\bSYPMTOMS\\b" = "SYMPTOMS", "\\bDIAGOSED\\b" = "DIAGNOSED"))
+  }
+
+  # 1. Deduplicate Australian & International HQ cohorts
+  aus_dedup_tb <- transform_to_dedup_vc_ee_tb(
+    tb                           = aus_hq_tb,
+    perspectives_chr             = c("Healthcare", "Payer"),
+    cua_cba_roi_only_1L_lgl      = TRUE,
+    one_ee_type_per_study_1L_lgl = TRUE
+  )
+
+  intl_dedup_tb <- transform_to_dedup_vc_ee_tb(
+    tb                           = itl_hq_tb,
+    perspectives_chr             = NULL,
+    cua_cba_roi_only_1L_lgl      = FALSE,
+    one_ee_type_per_study_1L_lgl = FALSE
+  )
+
+  aus_dropped_tb  <- tibble::tibble()
+  intl_dropped_tb <- tibble::tibble()
+
+  if (identical(conflict_policy_1L_chr, "drop")) {
+    aus_cf_ls <- transform_to_filter_vc_conflicts_ls(
+      tb                        = aus_dedup_tb,
+      cohort_1L                 = "Australia",
+      algo_verdict_col_1L_chr   = algo_verdict_col_1L_chr,
+      marginal_ce_policy_1L_chr = marginal_ce_policy_1L_chr,
+      conflict_scope_1L_chr     = conflict_scope_1L_chr
+    )
+    aus_dedup_tb   <- aus_cf_ls[["kept_tb"]]
+    aus_dropped_tb <- aus_cf_ls[["dropped_tb"]]
+
+    if (isTRUE(apply_conflict_to_intl_1L_lgl)) {
+      intl_cf_ls <- transform_to_filter_vc_conflicts_ls(
+        tb                        = intl_dedup_tb,
+        cohort_1L                 = "International",
+        algo_verdict_col_1L_chr   = algo_verdict_col_1L_chr,
+        marginal_ce_policy_1L_chr = marginal_ce_policy_1L_chr,
+        conflict_scope_1L_chr     = "comparison"
+      )
+      intl_dedup_tb   <- intl_cf_ls[["kept_tb"]]
+      intl_dropped_tb <- intl_cf_ls[["dropped_tb"]]
+    }
+  }
+
+
+  # 2. Harmonize PF taxonomy & attach PF Parent Hierarchy
+  harmonize_with_pf <- function(df, id_col_1L) {
+    df_id <- df %>%
+      dplyr::mutate(
+        !!id_col_1L := dplyr::row_number(),
+        Class_PF_Category = clean_chr(.data[["Class_PF_Category"]]),
+        Class_SPT_Code    = clean_chr(.data[["Class_SPT_Code"]])
+      ) %>%
+      transform_to_harmonize_pf_taxonomy() %>%
+      dplyr::mutate(
+        PF_All_Cats = dplyr::coalesce(dplyr::na_if(.data[["Class_PF_Category"]], ""), "Other"),
+        PF_Category = .data[["PF_All_Cats"]]
+      ) %>%
+      tidyr::separate_rows("PF_Category", sep = "\\s*\\|\\s*") %>%
+      dplyr::mutate(PF_Category = dplyr::coalesce(dplyr::na_if(clean_chr(.data[["PF_Category"]]), ""), "Other")) %>%
+      add_pf_parent_hierarchy_tb(drop_excluded_1L_lgl = drop_excluded_1L_lgl)
+    df_id
+  }
+
+  aus_pf_long_tb  <- harmonize_with_pf(aus_dedup_tb,  ".aus_comp_id")
+  intl_pf_long_tb <- harmonize_with_pf(intl_dedup_tb, ".intl_comp_id")
+  excluded_aus_pf <- attr(aus_pf_long_tb, "excluded_pf_cats")
+
+  # 3. Assign per-comparison Health Benefit and Cost direction codes
+  apply_name_map <- function(paper_id_chr, raw_chr, role_1L) {
+    if (is.null(name_map_tb) || nrow(name_map_tb) == 0L) return(raw_chr)
+    sub_m <- dplyr::filter(name_map_tb, .data[["Role"]] == role_1L)
+    if (nrow(sub_m) == 0L) return(raw_chr)
+    keys <- paste(stringr::str_squish(sub_m[["Paper_id"]]), stringr::str_to_lower(stringr::str_squish(sub_m[["Raw_Name"]])), sep = "||")
+    lk   <- stats::setNames(sub_m[["Display_Name"]], keys)
+    qkey <- paste(stringr::str_squish(as.character(paper_id_chr)), stringr::str_to_lower(stringr::str_squish(raw_chr)), sep = "||")
+    dplyr::coalesce(unname(lk[qkey]), raw_chr)
+  }
+  aus_pf_long_tb <- aus_pf_long_tb %>%
+    dplyr::mutate(
+      Intervention_Name_Raw = clean_chr(.data[["Final_Intervention"]]),
+      Intervention_Name     = apply_name_map(.data[["Paper_id"]], .data[["Intervention_Name_Raw"]], "intervention"),
+      Comparator_Raw        = dplyr::coalesce(
+        dplyr::na_if(clean_chr(.data[["Final_Comparator"]]), ""),
+        dplyr::na_if(clean_chr(.data[["Class_Comparator"]]), ""),
+        "Not specified"
+      ),
+      Comparator_Clean      = apply_name_map(.data[["Paper_id"]], .data[["Comparator_Raw"]], "comparator"),
+      Class_Severity_Code = fix_sev_typos(clean_chr(.data[["Class_Severity_Code"]])),
+      Class_Disorder_Code = clean_chr(.data[["Class_Disorder_Code"]]),
+      Class_Pop_Age_Code  = clean_chr(.data[["Class_Pop_Age_Code"]]),
+      Class_Pop_Other_Code = clean_chr(.data[["Class_Pop_Other_Code"]]),
+      .hb_dir = dplyr::case_when(
+        !is.na(.data[["Outcome_CI_Lower"]]) & !is.na(.data[["Outcome_CI_Upper"]]) & .data[["Outcome_CI_Lower"]] > 0 ~ "Improved",
+        !is.na(.data[["Outcome_CI_Lower"]]) & !is.na(.data[["Outcome_CI_Upper"]]) & .data[["Outcome_CI_Upper"]] < 0 ~ "Worse",
+        !is.na(.data[["Outcome_CI_Lower"]]) & !is.na(.data[["Outcome_CI_Upper"]])                                   ~ "Uncertain",
+        !is.na(.data[["Incremental_Outcome"]]) & .data[["Incremental_Outcome"]] > 0                                 ~ "Improved",
+        !is.na(.data[["Incremental_Outcome"]]) & .data[["Incremental_Outcome"]] < 0                                 ~ "Worse",
+        !is.na(.data[["Incremental_Outcome"]]) & .data[["Incremental_Outcome"]] == 0                                ~ "Uncertain",
+        stringr::str_to_lower(clean_chr(.data[["Cost_Effectiveness_Status"]])) == "dominant"                        ~ "Improved",
+        stringr::str_to_lower(clean_chr(.data[["Cost_Effectiveness_Status"]])) == "dominated"                       ~ "Worse",
+        TRUE                                                                                                        ~ "Not reported"
+      ),
+      .cost_dir = dplyr::case_when(
+        !is.na(.data[["Cost_CI_Lower"]]) & !is.na(.data[["Cost_CI_Upper"]]) & .data[["Cost_CI_Upper"]] < 0 ~ "Cost-saving",
+        !is.na(.data[["Cost_CI_Lower"]]) & !is.na(.data[["Cost_CI_Upper"]]) & .data[["Cost_CI_Lower"]] > 0 ~ "Higher cost",
+        !is.na(.data[["Cost_CI_Lower"]]) & !is.na(.data[["Cost_CI_Upper"]])                                ~ "Uncertain",
+        !is.na(.data[["Incremental_Cost"]]) & .data[["Incremental_Cost"]] < 0                              ~ "Cost-saving",
+        !is.na(.data[["Incremental_Cost"]]) & .data[["Incremental_Cost"]] > 0                              ~ "Higher cost",
+        !is.na(.data[["Incremental_Cost"]]) & .data[["Incremental_Cost"]] == 0                             ~ "Uncertain",
+        stringr::str_to_lower(clean_chr(.data[["Cost_Effectiveness_Status"]])) == "dominant"               ~ "Cost-saving",
+        stringr::str_to_lower(clean_chr(.data[["Cost_Effectiveness_Status"]])) == "dominated"              ~ "Higher cost",
+        TRUE                                                                                               ~ "Not reported"
+      )
+    )
+
+  # 4. Determine primary catalogue placement per unique Intervention_Name
+  if (isTRUE(repeat_multi_pf_pages_1L_lgl)) {
+    pages_tb <- aus_pf_long_tb %>%
+      dplyr::distinct(.data[["Parent_Order"]], .data[["PF_Parent_Category"]], .data[["PF_Category"]], .data[["Intervention_Name"]]) %>%
+      dplyr::arrange(.data[["Parent_Order"]], .data[["PF_Category"]], stringr::str_to_lower(.data[["Intervention_Name"]]))
+  } else {
+    pages_tb <- aus_pf_long_tb %>%
+      dplyr::arrange(.data[["Parent_Order"]], .data[["PF_Category"]], stringr::str_to_lower(.data[["Intervention_Name"]])) %>%
+      dplyr::group_by(.data[["Intervention_Name"]]) %>%
+      dplyr::slice(1L) %>%
+      dplyr::ungroup() %>%
+      dplyr::select("Parent_Order", "PF_Parent_Category", "PF_Category", "Intervention_Name") %>%
+      dplyr::arrange(.data[["Parent_Order"]], .data[["PF_Category"]], stringr::str_to_lower(.data[["Intervention_Name"]]))
+  }
+
+  pages_tb <- pages_tb %>%
+    dplyr::mutate(
+      Page_Idx     = dplyr::row_number(),
+      Bookmark_ID  = sprintf("vc_intv_%03d", .data[["Page_Idx"]]),
+      Bkm_Num_Int  = 97000L + .data[["Page_Idx"]]
+    )
+
+  # 5. Build 3-way Index tables (all referencing Bookmark_ID)
+  collapse_uniq <- function(x) {
+    vals <- sort(unique(clean_chr(x)))
+    vals <- vals[nzchar(vals) & !(stringr::str_to_upper(vals) %in% c("NA", "NO"))]
+    if (length(vals) == 0L) "\u2014" else paste(vals, collapse = "; ")
+  }
+
+  intv_meta_tb <- aus_pf_long_tb %>%
+    dplyr::group_by(.data[["Intervention_Name"]]) %>%
+    dplyr::summarise(
+      All_PF_Cats = collapse_uniq(.data[["PF_Category"]]),
+      Disorders   = collapse_uniq(.data[["Class_Disorder_Code"]]),
+      Severities  = collapse_uniq(.data[["Class_Severity_Code"]]),
+      Age_Groups  = collapse_uniq(.data[["Class_Pop_Age_Code"]]),
+      N_Studies   = dplyr::n_distinct(.data[["Paper_id"]]),
+      .groups     = "drop"
+    )
+
+  idx_by_name_tb <- pages_tb %>%
+    dplyr::left_join(intv_meta_tb, by = "Intervention_Name") %>%
+    dplyr::arrange(stringr::str_to_lower(.data[["Intervention_Name"]])) %>%
+    dplyr::transmute(
+      Intervention   = .data[["Intervention_Name"]],
+      PF_Category    = .data[["All_PF_Cats"]],
+      Population     = paste0(.data[["Disorders"]], " | ", .data[["Severities"]], " | ", .data[["Age_Groups"]]),
+      Page_Ref       = paste0("[[PAGEREF:", .data[["Bookmark_ID"]], "]]")
+    )
+
+  idx_by_pf_tb <- aus_pf_long_tb %>%
+    dplyr::distinct(.data[["Parent_Order"]], .data[["PF_Parent_Category"]], .data[["PF_Category"]], .data[["Intervention_Name"]]) %>%
+    dplyr::left_join(
+      dplyr::select(pages_tb, "Intervention_Name", Primary_PF = "PF_Category", "Bookmark_ID"),
+      by = "Intervention_Name"
+    ) %>%
+    dplyr::distinct(.data[["Parent_Order"]], .data[["PF_Parent_Category"]], .data[["PF_Category"]], .data[["Intervention_Name"]], .keep_all = TRUE) %>%
+    dplyr::arrange(.data[["Parent_Order"]], .data[["PF_Category"]], stringr::str_to_lower(.data[["Intervention_Name"]])) %>%
+    dplyr::transmute(
+      Parent_Order       = .data[["Parent_Order"]],
+      PF_Parent_Category = .data[["PF_Parent_Category"]],
+      PF_Category        = .data[["PF_Category"]],
+      Intervention       = dplyr::if_else(
+        !isTRUE(repeat_multi_pf_pages_1L_lgl) & .data[["PF_Category"]] != .data[["Primary_PF"]],
+        paste0(.data[["Intervention_Name"]], " (cross-listed)"),
+        .data[["Intervention_Name"]]
+      ),
+      Page_Ref           = paste0("[[PAGEREF:", .data[["Bookmark_ID"]], "]]")
+    )
+
+  build_pop_index <- function(col_1L, group_lbl_1L) {
+    aus_pf_long_tb %>%
+      dplyr::distinct(.data[["Intervention_Name"]], .val = .data[[col_1L]]) %>%
+      tidyr::separate_rows(".val", sep = "\\s*[;|,]\\s*") %>%
+      dplyr::mutate(.val = clean_chr(.data[[".val"]])) %>%
+      dplyr::filter(nzchar(.data[[".val"]]), !(stringr::str_to_upper(.data[[".val"]]) %in% c("NA", "NO"))) %>%
+      dplyr::distinct(.data[[".val"]], .data[["Intervention_Name"]]) %>%
+      dplyr::left_join(dplyr::distinct(pages_tb, .data[["Intervention_Name"]], .keep_all = TRUE), by = "Intervention_Name") %>%
+      dplyr::arrange(stringr::str_to_lower(.data[[".val"]]), stringr::str_to_lower(.data[["Intervention_Name"]])) %>%
+      dplyr::transmute(
+        Pop_Domain   = group_lbl_1L,
+        Pop_Group    = .data[[".val"]],
+        Intervention = .data[["Intervention_Name"]],
+        PF_Category  = .data[["PF_Category"]],
+        Page_Ref     = paste0("[[PAGEREF:", .data[["Bookmark_ID"]], "]]")
+      )
+  }
+
+  idx_by_pop_tb <- dplyr::bind_rows(
+    build_pop_index("Class_Disorder_Code", "Disorder"),
+    build_pop_index("Class_Severity_Code", "Severity"),
+    build_pop_index("Class_Pop_Age_Code",  "Age Group")
+  )
+  vc_cb_ls <- if (!is.null(nc_xlsx_1L) && file.exists(nc_xlsx_1L)) {
+    make_vc_filtered_codebook_ls(aus_pf_long_tb, read_vc_codebook_tb(nc_xlsx_1L))
+  } else {
+    list(filtered_cb_tb = tibble::tibble(), unmatched_tb = tibble::tibble())
+  }
+  conflicts_dropped_tb <- dplyr::bind_rows(aus_dropped_tb, intl_dropped_tb)
+  # 6. Audit summary for console verification
+  audit_ls <- list(
+    aus_hq_start_n          = nrow(aus_hq_tb),
+    aus_dedup_n             = nrow(aus_dedup_tb),
+    aus_dedup_papers_n      = dplyr::n_distinct(aus_dedup_tb[["Paper_id"]]),
+    aus_included_comps_n    = dplyr::n_distinct(aus_pf_long_tb[[".aus_comp_id"]]),
+    aus_included_papers_n   = dplyr::n_distinct(aus_pf_long_tb[["Paper_id"]]),
+    aus_included_pages_n    = nrow(pages_tb),
+    aus_excluded_pf_cats    = excluded_aus_pf,
+    intl_hq_start_n         = nrow(itl_hq_tb),
+    intl_dedup_n            = nrow(intl_dedup_tb),
+    intl_dedup_papers_n     = dplyr::n_distinct(intl_dedup_tb[["Paper_id"]]),
+    eff_long_rows_n         = nrow(eff_long_tb),
+    aus_conflicts_dropped_n = nrow(aus_dropped_tb),
+    intl_conflicts_dropped_n = nrow(intl_dropped_tb)
+  )
+
+  list(
+    pages_tb             = pages_tb,
+    aus_pf_long_tb       = aus_pf_long_tb,
+    intl_pf_long_tb      = intl_pf_long_tb,
+    eff_long_tb          = eff_long_tb,
+    codebook_tb          = codebook_tb,
+    filtered_cb_tb       = vc_cb_ls[["filtered_cb_tb"]],
+    unmatched_cb_tb      = vc_cb_ls[["unmatched_tb"]],
+    conflicts_dropped_tb = conflicts_dropped_tb,
+    idx_by_name_tb       = idx_by_name_tb,
+    idx_by_pf_tb         = idx_by_pf_tb,
+    idx_by_pop_tb        = idx_by_pop_tb,
+    audit_ls             = audit_ls
+  )
+}
+
+
+#' Table 2: Value in Mind Assessment Scorecard Flextable + Comparator Footnotes
+#' @export
+make_vc_assessment_ls <- function(
+    intv_tb,
+    font_1L           = "Arial Narrow",
+    font_size_dbl     = 7.5,
+    header_bg_1L      = "#00384E",
+    target_width_dbl  = 7.07,
+    nya_label_1L      = "Not yet assessed (NYA)",
+    higher_cost_bg_1L = "#FEE2E2",
+    higher_cost_fg_1L = "#991B1B"
+) {
+  u_tb <- intv_tb %>%
+    dplyr::distinct(.data[[".aus_comp_id"]], .keep_all = TRUE) %>%
+    dplyr::arrange(.data[["Author_Year"]], .data[["Comparator_Clean"]])
+
+  n_comp <- nrow(u_tb)
+  n_stud <- dplyr::n_distinct(u_tb[["Paper_id"]])
+  fn_keys <- if (n_comp <= 26L) letters[seq_len(n_comp)] else as.character(seq_len(n_comp))
+  fn_tag  <- paste0("[", paste(fn_keys, collapse = ","), "]")
+
+  summarize_domain <- function(vals_chr, pos_1L, neg_1L, pos_lbl, neg_lbl, neg_bg = "#FEE2E2", neg_fg = "#991B1B") {
+    n_pos <- sum(vals_chr == pos_1L)
+    n_neg <- sum(vals_chr == neg_1L)
+    n_unc <- sum(vals_chr %in% c("Uncertain", "Marginal"))
+    n_nr  <- sum(vals_chr == "Not reported")
+
+    if (n_nr == length(vals_chr)) {
+      return(list(
+        txt = sprintf("Not separately reported\n(%d %s, %d comp.) %s",
+                      n_stud, ifelse(n_stud == 1L, "study", "studies"), n_comp, fn_tag),
+        bg = "#F1F5F9", fg = "#475569"
+      ))
+    }
+
+    if (n_pos > 0L && n_neg == 0L && n_unc == 0L) {
+      hdr <- pos_lbl; bg <- "#D1FAE5"; fg <- "#065F46"
+    } else if (n_neg > 0L && n_pos == 0L && n_unc == 0L) {
+      hdr <- neg_lbl; bg <- neg_bg; fg <- neg_fg
+    } else if (n_pos > 0L && n_neg > 0L) {
+      hdr <- "Mixed"; bg <- "#E0E7FF"; fg <- "#3730A3"
+    } else {
+      hdr <- "Uncertain"; bg <- "#FEF3C7"; fg <- "#92400E"
+    }
+
+    bits <- c(
+      if (n_pos > 0L) sprintf("%d %s", n_pos, pos_lbl),
+      if (n_neg > 0L) sprintf("%d %s", n_neg, neg_lbl),
+      if (n_unc > 0L) sprintf("%d Uncertain/Marginal", n_unc),
+      if (n_nr  > 0L) sprintf("%d NR", n_nr)
+    )
+    txt <- sprintf(
+      "%s\n%d %s (%d %s)\n%s %s",
+      hdr,
+      n_stud, ifelse(n_stud == 1L, "study", "studies"),
+      n_comp, ifelse(n_comp == 1L, "comp.", "comps."),
+      paste(bits, collapse = "; "),
+      fn_tag
+    )
+    list(txt = txt, bg = bg, fg = fg)
+  }
+
+  hb_res <- summarize_domain(u_tb[[".hb_dir"]],    "Improved",       "Worse",              "Improved",       "Worse")
+  co_res <- summarize_domain(u_tb[[".cost_dir"]],  "Cost-saving",    "Higher cost",        "Cost-saving",    "Higher cost",
+                             neg_bg = higher_cost_bg_1L, neg_fg = higher_cost_fg_1L)
+  ce_res <- summarize_domain(u_tb[[".ce_bucket"]], "Cost-effective", "Not cost-effective", "Cost-effective", "Not cost-effective")
+
+  disp_tb <- tibble::tibble(
+    `Health benefit`         = hb_res[["txt"]],
+    `Cost`                   = co_res[["txt"]],
+    `Cost-effectiveness`     = ce_res[["txt"]],
+    `Acceptability`          = nya_label_1L,
+    `Access to care`         = nya_label_1L,
+    `Benefits beyond health` = nya_label_1L
+  )
+
+  bdr_thin <- officer::fp_border(color = "#CBD5E1", width = 0.5)
+  bdr_hdr  <- officer::fp_border(color = header_bg_1L, width = 0.75)
+  col_w    <- rep(round(target_width_dbl / 6, 3), 6L)
+
+  ft <- flextable::flextable(disp_tb) %>%
+    flextable::font(fontname = font_1L, part = "all") %>%
+    flextable::fontsize(size = font_size_dbl, part = "body") %>%
+    flextable::fontsize(size = font_size_dbl + 0.5, part = "header") %>%
+    flextable::bold(part = "header") %>%
+    flextable::bold(i = 1L, j = 1L:3L, part = "body") %>%
+    flextable::color(color = "#FFFFFF", part = "header") %>%
+    flextable::bg(bg = header_bg_1L, part = "header") %>%
+    flextable::bg(i = 1L, j = 1L, bg = hb_res[["bg"]], part = "body") %>%
+    flextable::color(i = 1L, j = 1L, color = hb_res[["fg"]], part = "body") %>%
+    flextable::bg(i = 1L, j = 2L, bg = co_res[["bg"]], part = "body") %>%
+    flextable::color(i = 1L, j = 2L, color = co_res[["fg"]], part = "body") %>%
+    flextable::bg(i = 1L, j = 3L, bg = ce_res[["bg"]], part = "body") %>%
+    flextable::color(i = 1L, j = 3L, color = ce_res[["fg"]], part = "body") %>%
+    flextable::bg(i = 1L, j = 4L:6L, bg = "#E2E8F0", part = "body") %>%
+    flextable::color(i = 1L, j = 4L:6L, color = "#475569", part = "body") %>%
+    flextable::border_remove() %>%
+    flextable::hline(border = bdr_thin, part = "body") %>%
+    flextable::vline(border = bdr_thin, part = "body") %>%
+    flextable::hline_top(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "body") %>%
+    flextable::padding(padding.top = 3, padding.bottom = 3, padding.left = 3, padding.right = 3, part = "all") %>%
+    flextable::valign(valign = "center", part = "all") %>%
+    flextable::align(align = "center", part = "all") %>%
+    flextable::width(width = col_w) %>%
+    flextable::set_table_properties(layout = "fixed", opts_word = list(split = FALSE, repeat_headers = TRUE))
+
+  # Comparator footnotes tied to [a], [b], ...
+  fn_lines_chr <- vapply(seq_len(n_comp), function(k) {
+    out_lbl <- if (nzchar(u_tb[[".outcome_norm"]][k])) paste0("/", u_tb[[".outcome_norm"]][k]) else ""
+    sprintf(
+      "[%s] %s (%s; %s%s) vs. %s \u2014 Health: %s; Cost: %s; CE: %s.",
+      fn_keys[k],
+      u_tb[["Author_Year"]][k],
+      u_tb[[".persp_clean"]][k],
+      u_tb[[".ee_type"]][k],
+      out_lbl,
+      u_tb[["Comparator_Clean"]][k],
+      u_tb[[".hb_dir"]][k],
+      u_tb[[".cost_dir"]][k],
+      u_tb[[".ce_bucket"]][k]
+    )
+  }, character(1L))
+
+  list(ft = ft, footnotes_chr = fn_lines_chr)
+}
+
+#' Table 3: Context - Other Assessments (One Row per PF Category & Intervention Type Name)
+#' @export
+make_vc_context_ft <- function(
+    intv_tb,
+    intl_pf_long_tb,
+    eff_long_tb,
+    codebook_tb      = NULL,
+    font_1L          = "Arial Narrow",
+    font_size_dbl    = 7.5,
+    header_bg_1L     = "#00384E",
+    target_width_dbl = 7.07
+) {
+  norm_dashes <- function(x) {
+    stringr::str_replace_all(x, "[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]", "-")
+  }
+
+  has_spt_tok <- function(col_chr, tok_1L) {
+    esc <- stringr::str_replace_all(tok_1L, "([.^$|()*+?{}\\[\\]\\\\-])", "\\\\\\1")
+    pat <- paste0("(?<![A-Za-z0-9-])", esc, "(?![A-Za-z0-9+-])")
+    txt <- norm_dashes(stringr::str_squish(dplyr::coalesce(as.character(col_chr), "")))
+    grepl(pat, txt, perl = TRUE, ignore.case = TRUE)
+  }
+
+  fmt_intl <- function(df) {
+    df_u <- dplyr::distinct(df, .data[[".intl_comp_id"]], .keep_all = TRUE)
+    if (nrow(df_u) == 0L) return("No international HQ CE comparisons")
+    n_st <- dplyr::n_distinct(df_u[["Paper_id"]])
+    n_co <- nrow(df_u)
+    n_ce <- sum(df_u[[".ce_bucket"]] == "Cost-effective")
+    n_no <- sum(df_u[[".ce_bucket"]] == "Not cost-effective")
+    n_un <- sum(df_u[[".ce_bucket"]] %in% c("Uncertain", "Marginal"))
+    sprintf("%d %s (%d %s): %d CE, %d Not CE, %d Uncertain/Marginal",
+            n_st, ifelse(n_st == 1L, "study", "studies"),
+            n_co, ifelse(n_co == 1L, "comp.", "comps."),
+            n_ce, n_no, n_un)
+  }
+
+  fmt_eff <- function(df) {
+    df_u <- dplyr::distinct(df, .data[[".eff_row_id"]], .keep_all = TRUE)
+    if (nrow(df_u) == 0L) return("No clinical effectiveness records")
+    n_y <- sum(df_u[["Effective"]] == "Yes", na.rm = TRUE)
+    n_n <- sum(df_u[["Effective"]] == "No", na.rm = TRUE)
+    n_u <- sum(grepl("uncertain", df_u[["Effective"]], ignore.case = TRUE), na.rm = TRUE)
+    sprintf("%d %s: %d Yes, %d No, %d Uncertain",
+            nrow(df_u), ifelse(nrow(df_u) == 1L, "record", "records"), n_y, n_n, n_u)
+  }
+
+  pf_cats_chr <- sort(unique(stringr::str_squish(dplyr::coalesce(as.character(intv_tb[["PF_Category"]]), ""))))
+  pf_cats_chr <- pf_cats_chr[nzchar(pf_cats_chr)]
+
+  # Extract raw intervention-type tokens, excluding uninformative placeholders
+  spt_raw_chr  <- norm_dashes(stringr::str_squish(dplyr::coalesce(as.character(intv_tb[["Class_SPT_Code"]]), "")))
+  spt_toks_chr <- unlist(stringr::str_split(spt_raw_chr, "\\s*[,;|]\\s*"))
+  spt_toks_chr <- stringr::str_squish(stringr::str_replace(spt_toks_chr, "(?i)^mixed\\s*:\\s*", ""))
+  spt_chr <- sort(unique(spt_toks_chr[
+    nzchar(spt_toks_chr) & !(stringr::str_to_upper(spt_toks_chr) %in% c("NA", "NS", "NO", "MIXED"))
+  ]))
+
+  # Resolve each token to its full category name and collapse tokens sharing the same label
+  spt_lbl_chr <- vapply(spt_chr, function(tk_1L) {
+    get_vc_text_from_codes(
+      vals_chr           = tk_1L,
+      domain_1L          = "Intervention Type",
+      codebook_tb        = codebook_tb,
+      labels_only_1L_lgl = TRUE
+    )
+  }, character(1L))
+  grp_lbls_chr <- sort(unique(spt_lbl_chr[nzchar(spt_lbl_chr) & spt_lbl_chr != "\u2014"]))
+
+  disp_ls    <- list()
+  banner_idx <- integer(0)
+  cur_r      <- 0L
+
+  add_banner <- function(title_1L) {
+    cur_r      <<- cur_r + 1L
+    banner_idx <<- c(banner_idx, cur_r)
+    disp_ls[[length(disp_ls) + 1L]] <<- tibble::tibble(
+      `PF Category / Intervention Type` = title_1L,
+      `International HQ CE Evidence`    = title_1L,
+      `Clinical Effectiveness Evidence` = title_1L
+    )
+  }
+
+  # 1. One row per Planning Framework category
+  add_banner("Planning Framework category")
+  for (pf_1L in pf_cats_chr) {
+    intl_one_pf <- dplyr::filter(intl_pf_long_tb, .data[["PF_Category"]] == pf_1L)
+    eff_one_pf  <- dplyr::filter(eff_long_tb,     .data[["PF_Category"]] == pf_1L)
+    cur_r <- cur_r + 1L
+    disp_ls[[length(disp_ls) + 1L]] <- tibble::tibble(
+      `PF Category / Intervention Type` = pf_1L,
+      `International HQ CE Evidence`    = fmt_intl(intl_one_pf),
+      `Clinical Effectiveness Evidence` = fmt_eff(eff_one_pf)
+    )
+  }
+
+  # 2. One row per resolved intervention-type category name (within mapped PF categories)
+  if (length(grp_lbls_chr) > 0L) {
+    intl_pf_sub <- dplyr::filter(intl_pf_long_tb, .data[["PF_Category"]] %in% pf_cats_chr)
+    eff_pf_sub  <- dplyr::filter(eff_long_tb,     .data[["PF_Category"]] %in% pf_cats_chr)
+
+    add_banner("Intervention type (within mapped PF categories)")
+    for (lbl_1L in grp_lbls_chr) {
+      toks_for_lbl <- spt_chr[spt_lbl_chr == lbl_1L]
+      intl_hit     <- Reduce(`|`, lapply(toks_for_lbl, function(t) has_spt_tok(intl_pf_sub[["Class_SPT_Code"]], t)))
+      eff_hit      <- Reduce(`|`, lapply(toks_for_lbl, function(t) has_spt_tok(eff_pf_sub[["SPT_Code"]],        t)))
+      intl_one_spt <- intl_pf_sub[intl_hit, , drop = FALSE]
+      eff_one_spt  <- eff_pf_sub[eff_hit,  , drop = FALSE]
+
+      cur_r <- cur_r + 1L
+      disp_ls[[length(disp_ls) + 1L]] <- tibble::tibble(
+        `PF Category / Intervention Type` = lbl_1L,
+        `International HQ CE Evidence`    = fmt_intl(intl_one_spt),
+        `Clinical Effectiveness Evidence` = fmt_eff(eff_one_spt)
+      )
+    }
+  }
+
+  disp_tb  <- dplyr::bind_rows(disp_ls)
+  bdr_thin <- officer::fp_border(color = "#CBD5E1", width = 0.5)
+  bdr_hdr  <- officer::fp_border(color = header_bg_1L, width = 0.75)
+
+  ft <- flextable::flextable(disp_tb) %>%
+    flextable::font(fontname = font_1L, part = "all") %>%
+    flextable::fontsize(size = font_size_dbl, part = "body") %>%
+    flextable::fontsize(size = font_size_dbl + 0.5, part = "header") %>%
+    flextable::bold(part = "header") %>%
+    flextable::bold(j = 1L, part = "body") %>%
+    flextable::color(color = "#FFFFFF", part = "header") %>%
+    flextable::bg(bg = header_bg_1L, part = "header") %>%
+    flextable::border_remove() %>%
+    flextable::hline(border = bdr_thin, part = "body") %>%
+    flextable::vline(border = bdr_thin, part = "body") %>%
+    flextable::hline_top(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "body") %>%
+    flextable::padding(padding.top = 2.5, padding.bottom = 2.5, padding.left = 4, padding.right = 4, part = "all") %>%
+    flextable::valign(valign = "top", part = "body") %>%
+    flextable::align(align = "left", part = "all") %>%
+    flextable::width(width = round(target_width_dbl * c(0.32, 0.34, 0.34), 2)) %>%
+    flextable::set_table_properties(
+      layout    = "fixed",
+      opts_word = list(split = FALSE, repeat_headers = TRUE)
+    )
+
+  for (ri in banner_idx) {
+    ft <- flextable::merge_at(ft, i = ri, j = 1L:3L, part = "body")
+  }
+
+  ft <- ft %>%
+    flextable::bg(i = banner_idx, bg = "#E6EEF2", part = "body") %>%
+    flextable::color(i = banner_idx, color = header_bg_1L, part = "body") %>%
+    flextable::bold(i = banner_idx, part = "body") %>%
+    flextable::keep_with_next(i = banner_idx, value = TRUE, part = "body")
+
+  attr(ft, "has_spt_rows") <- length(grp_lbls_chr) > 0L
+  ft
+}
+
+#' Chapter 1 Document-Filtered Codebook Flextable
+#' @export
+make_vc_codebook_ft <- function(
+    filtered_cb_tb,
+    font_1L          = "Arial Narrow",
+    font_size_dbl    = 7.5,
+    header_bg_1L     = "#00384E",
+    target_width_dbl = 7.07
+) {
+  disp_ls    <- list()
+  banner_idx <- integer(0)
+  cur_r      <- 0L
+
+  for (g in unique(filtered_cb_tb[["Code_Group"]])) {
+    sub_g      <- dplyr::filter(filtered_cb_tb, .data[["Code_Group"]] == g)
+    cur_r      <- cur_r + 1L
+    banner_idx <- c(banner_idx, cur_r)
+    disp_ls[[length(disp_ls) + 1L]] <- tibble::tibble(Code = g, `Definition / Label` = g)
+    disp_ls[[length(disp_ls) + 1L]] <- tibble::tibble(Code = sub_g[["Code"]], `Definition / Label` = sub_g[["Label"]])
+    cur_r <- cur_r + nrow(sub_g)
+  }
+  disp_tb  <- dplyr::bind_rows(disp_ls)
+  bdr_thin <- officer::fp_border(color = "#CBD5E1", width = 0.5)
+  bdr_hdr  <- officer::fp_border(color = header_bg_1L, width = 0.75)
+
+  ft <- flextable::flextable(disp_tb) %>%
+    flextable::font(fontname = font_1L, part = "all") %>%
+    flextable::fontsize(size = font_size_dbl, part = "body") %>%
+    flextable::fontsize(size = font_size_dbl + 0.5, part = "header") %>%
+    flextable::bold(part = "header") %>%
+    flextable::color(color = "#FFFFFF", part = "header") %>%
+    flextable::bg(bg = header_bg_1L, part = "header") %>%
+    flextable::border_remove() %>%
+    flextable::hline(border = bdr_thin, part = "body") %>%
+    flextable::hline_top(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "body") %>%
+    flextable::padding(padding.top = 2, padding.bottom = 2, padding.left = 4, padding.right = 4, part = "body") %>%
+    flextable::padding(padding.top = 3, padding.bottom = 3, padding.left = 4, padding.right = 4, part = "header") %>%
+    flextable::valign(valign = "top", part = "body") %>%
+    flextable::align(align = "left", part = "all") %>%
+    flextable::width(j = 1L, width = round(target_width_dbl * 0.25, 2)) %>%
+    flextable::width(j = 2L, width = round(target_width_dbl * 0.75, 2)) %>%
+    flextable::set_table_properties(layout = "fixed", opts_word = list(split = FALSE, repeat_headers = TRUE))
+
+  for (ri in banner_idx) ft <- flextable::merge_at(ft, i = ri, j = 1L:2L, part = "body")
+  ft %>%
+    flextable::bg(i = banner_idx, bg = "#E6EEF2", part = "body") %>%
+    flextable::color(i = banner_idx, color = header_bg_1L, part = "body") %>%
+    flextable::bold(i = banner_idx, part = "body") %>%
+    flextable::keep_with_next(i = banner_idx, value = TRUE, part = "body")
+}
+
+#' Table 1: Intervention Description Profile Flextable
+#' @export
+make_vc_description_ft <- function(
+    intv_tb,
+    codebook_tb      = NULL,
+    font_1L          = "Arial Narrow",
+    font_size_dbl    = 8,
+    header_bg_1L     = "#00384E",
+    target_width_dbl = 7.07
+) {
+  clean_str <- function(x) {
+    stringr::str_squish(gsub("[\r\n]+", " ", dplyr::coalesce(as.character(x), "")))
+  }
+
+  uniq_join <- function(col_1L) {
+    if (!(col_1L %in% names(intv_tb))) return("\u2014")
+    v <- clean_str(intv_tb[[col_1L]])
+    v <- unique(v[nzchar(v) & !(stringr::str_to_upper(v) %in% c("NA", "NO"))])
+    if (length(v) == 0L) "\u2014" else paste(v, collapse = "; ")
+  }
+
+  u_tb      <- dplyr::distinct(intv_tb, .data[[".aus_comp_id"]], .keep_all = TRUE)
+  pf_all_1L <- paste(sort(unique(intv_tb[["PF_Category"]])), collapse = "; ")
+
+  # Row 1: append (Source label: ...) only when name mapping altered the raw label
+  intv_lbl  <- uniq_join("Intervention_Name")
+  desc_code <- uniq_join("Intervention_Description_Code")
+
+  raw_diffs_chr <- if ("Intervention_Name_Raw" %in% names(u_tb)) {
+    cur_nm <- clean_str(u_tb[["Intervention_Name"]])
+    raw_nm <- clean_str(u_tb[["Intervention_Name_Raw"]])
+    unique(raw_nm[nzchar(raw_nm) & raw_nm != cur_nm])
+  } else {
+    character(0)
+  }
+
+  intv_display_1L <- if (length(raw_diffs_chr) > 0L && intv_lbl != "\u2014") {
+    paste0(intv_lbl, " (Source label: ", paste(raw_diffs_chr, collapse = "; "), ")")
+  } else {
+    intv_lbl
+  }
+
+  row1_details_1L <- paste(
+    Filter(function(x) x != "\u2014", c(intv_display_1L, desc_code)),
+    collapse = " \u2014 "
+  )
+  if (!nzchar(row1_details_1L)) row1_details_1L <- "\u2014"
+
+  pop_detail_1L <- paste(
+    Filter(function(x) x != "\u2014", c(
+      uniq_join("Class_Population"),
+      uniq_join("Population_Extract")
+    )),
+    collapse = " | "
+  )
+  if (!nzchar(pop_detail_1L)) pop_detail_1L <- "\u2014"
+
+  disp_tb <- tibble::tibble(
+    Field   = c(
+      "Intervention & short code",
+      "Planning Framework category",
+      "Intervention category",
+      "Target disorder & diagnosis",
+      "Severity & age group",
+      "Population details & other descriptors",
+      "Delivered by",
+      "Delivery modality & arrangement",
+      "Setting / context",
+      "Study source(s)"
+    ),
+    Details = c(
+      row1_details_1L,
+      pf_all_1L,
+      get_vc_text_from_codes(
+        vals_chr           = u_tb[["Class_SPT_Code"]],
+        domain_1L          = "Intervention Type",
+        codebook_tb        = codebook_tb,
+        labels_only_1L_lgl = TRUE
+      ),
+      paste(Filter(function(x) x != "\u2014", c(
+        get_vc_text_from_codes(u_tb[["Class_Disorder_Code"]], "Disorder", codebook_tb),
+        uniq_join("Diagnosis")
+      )), collapse = " | "),
+      paste0(
+        "Severity: ", uniq_join("Class_Severity_Code"),
+        " | Age: ", get_vc_text_from_codes(u_tb[["Class_Pop_Age_Code"]], "Population", codebook_tb)
+      ),
+      paste0(
+        pop_detail_1L,
+        if (uniq_join("Class_Pop_Other_Code") != "\u2014") {
+          paste0(" (Other: ", uniq_join("Class_Pop_Other_Code"), ")")
+        } else {
+          ""
+        }
+      ),
+      uniq_join("Class_Deliverer"),
+      paste0(
+        "Modality (Format A): ", uniq_join("Class_Format_A"),
+        " | Arrangement (Format B): ", uniq_join("Class_Format_B")
+      ),
+      uniq_join("Setting_Category"),
+      paste(
+        unique(sprintf("%s (%s; %s)", u_tb[["Author_Year"]], u_tb[[".persp_clean"]], u_tb[[".ee_type"]])),
+        collapse = "; "
+      )
+    )
+  )
+
+  bdr_thin <- officer::fp_border(color = "#CBD5E1", width = 0.5)
+  bdr_hdr  <- officer::fp_border(color = header_bg_1L, width = 0.75)
+
+  flextable::flextable(disp_tb) %>%
+    flextable::font(fontname = font_1L, part = "all") %>%
+    flextable::fontsize(size = font_size_dbl, part = "body") %>%
+    flextable::fontsize(size = font_size_dbl + 0.5, part = "header") %>%
+    flextable::bold(part = "header") %>%
+    flextable::bold(j = 1L, part = "body") %>%
+    flextable::color(color = "#FFFFFF", part = "header") %>%
+    flextable::bg(bg = header_bg_1L, part = "header") %>%
+    flextable::bg(j = 1L, bg = "#F8FAFC", part = "body") %>%
+    flextable::border_remove() %>%
+    flextable::hline(border = bdr_thin, part = "body") %>%
+    flextable::vline(border = bdr_thin, part = "body") %>%
+    flextable::hline_top(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "body") %>%
+    flextable::padding(padding.top = 2, padding.bottom = 2, padding.left = 4, padding.right = 4, part = "body") %>%
+    flextable::padding(padding.top = 3, padding.bottom = 3, padding.left = 4, padding.right = 4, part = "header") %>%
+    flextable::valign(valign = "top", part = "body") %>%
+    flextable::align(align = "left", part = "all") %>%
+    flextable::width(j = 1L, width = round(target_width_dbl * 0.27, 2)) %>%
+    flextable::width(j = 2L, width = round(target_width_dbl * 0.73, 2)) %>%
+    flextable::set_table_properties(
+      layout    = "fixed",
+      opts_word = list(split = FALSE, repeat_headers = TRUE)
+    )
+}
+
+#' Filter the Full Codebook Strictly to Codes Used in the Rendered Value Catalogue
+#' @export
+make_vc_filtered_codebook_ls <- function(aus_pf_long_tb, vc_full_cb_tb) {
+  u_tb <- dplyr::distinct(aus_pf_long_tb, .data[[".aus_comp_id"]], .keep_all = TRUE)
+
+  norm_dashes <- function(x) {
+    stringr::str_replace_all(x, "[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]", "-")
+  }
+
+  tokenize_col <- function(vals_chr) {
+    raw_chr <- norm_dashes(stringr::str_squish(gsub("[\r\n]+", " ", dplyr::coalesce(as.character(vals_chr), ""))))
+    raw_chr <- raw_chr[nzchar(raw_chr)]
+    if (length(raw_chr) == 0L) return(character(0))
+
+    has_assumed <- any(grepl("assumed", raw_chr, ignore.case = TRUE))
+    toks <- unlist(stringr::str_split(raw_chr, "\\s*[,;|/]\\s*"))
+    toks <- stringr::str_squish(toks)
+
+    has_mixed <- any(grepl("(?i)^mixed\\b", toks))
+    toks <- stringr::str_replace(toks, "(?i)^mixed\\s*:\\s*", "")
+    toks <- stringr::str_replace_all(toks, "(?i)\\(\\s*assumed\\s*\\)", "")
+    toks <- stringr::str_replace_all(toks, c("\\bSYPMTOMS\\b" = "SYMPTOMS", "\\bDIAGOSED\\b" = "DIAGNOSED"))
+    toks <- stringr::str_squish(gsub("\\s*\\([^)]*\\)\\s*", " ", toks))
+    toks <- toks[nzchar(toks)]
+
+    if (has_mixed)   toks <- c(toks, "MIXED")
+    if (has_assumed) toks <- c(toks, "ASSUMED")
+
+    unique(toks)
+  }
+
+  col_map_ls <- list(
+    "Disorder codes"                             = "Class_Disorder_Code",
+    "Severity codes"                             = "Class_Severity_Code",
+    "Population age codes"                       = "Class_Pop_Age_Code",
+    "Population other codes"                     = "Class_Pop_Other_Code",
+    "SPT codes"                                  = "Class_SPT_Code",
+    "Format A \u2013 Delivery Modality codes"    = "Class_Format_A",
+    "Format B \u2013 Delivery Arrangement codes" = "Class_Format_B"
+  )
+
+  kept_ls   <- list()
+  missed_ls <- list()
+
+  for (grp_1L in names(col_map_ls)) {
+    col_1L <- col_map_ls[[grp_1L]]
+    if (!(col_1L %in% names(u_tb))) next
+    toks_chr <- tokenize_col(u_tb[[col_1L]])
+    toks_chr <- toks_chr[!(stringr::str_to_upper(toks_chr) %in% c("NA", "NO", ""))]
+    if (length(toks_chr) == 0L) next
+
+    cb_grp <- dplyr::filter(vc_full_cb_tb, .data[["Code_Group"]] == grp_1L)
+    cb_keys <- norm_dashes(stringr::str_to_upper(stringr::str_squish(cb_grp[["Code"]])))
+
+    # Match exact token first; fall back to stripping trailing "+" (e.g. CBT+ -> CBT)
+    match_keys <- unique(vapply(toks_chr, function(tk) {
+      uk <- stringr::str_to_upper(tk)
+      if (uk %in% cb_keys) {
+        uk
+      } else {
+        uk_base <- sub("\\+$", "", uk)
+        if (uk_base %in% cb_keys) uk_base else uk
+      }
+    }, character(1L)))
+
+    matched_tb <- cb_grp %>%
+      dplyr::filter(stringr::str_to_upper(stringr::str_squish(.data[["Code"]])) %in% match_keys) %>%
+      dplyr::distinct(.data[["Code_Group"]], .data[["Code"]], .data[["Label"]]) %>%
+      dplyr::arrange(stringr::str_to_lower(.data[["Code"]]))
+
+    if (nrow(matched_tb) > 0L) kept_ls[[grp_1L]] <- matched_tb
+
+    unmatched_chr <- sort(setdiff(match_keys, cb_keys))
+    if (length(unmatched_chr) > 0L) {
+      missed_ls[[grp_1L]] <- tibble::tibble(Code_Group = grp_1L, Unmatched_Token = unmatched_chr)
+    }
+  }
+
+  # Add compact shorthand codes used inside Value in Mind tables
+  abbr_tb <- tibble::tibble(
+    Code_Group = "Assessment & table shorthand",
+    Code       = c("CE", "Not CE", "NR", "NYA", "CUA", "CBA", "ROI", "QALY", "DALY"),
+    Label      = c(
+      "Cost-effective",
+      "Not cost-effective",
+      "Not separately reported",
+      "Not yet assessed (placeholder criterion)",
+      "Cost-utility analysis",
+      "Cost-benefit analysis",
+      "Return on investment",
+      "Quality-adjusted life year",
+      "Disability-adjusted life year (averted)"
+    )
+  )
+
+  list(
+    filtered_cb_tb = dplyr::bind_rows(dplyr::bind_rows(kept_ls), abbr_tb),
+    unmatched_tb   = dplyr::bind_rows(missed_ls)
+  )
+}
+
+#' Generic Styled Index Flextable Builder
+#' @export
+make_vc_index_ft <- function(
+    df,
+    col_widths_dbl,
+    font_1L      = "Arial Narrow",
+    font_size_dbl = 7.5,
+    header_bg_1L = "#00384E"
+) {
+  bdr_thin <- officer::fp_border(color = "#CBD5E1", width = 0.5)
+  bdr_hdr  <- officer::fp_border(color = header_bg_1L, width = 0.75)
+
+  flextable::flextable(df) %>%
+    flextable::font(fontname = font_1L, part = "all") %>%
+    flextable::fontsize(size = font_size_dbl, part = "body") %>%
+    flextable::fontsize(size = font_size_dbl + 0.5, part = "header") %>%
+    flextable::bold(part = "header") %>%
+    flextable::color(color = "#FFFFFF", part = "header") %>%
+    flextable::bg(bg = header_bg_1L, part = "header") %>%
+    flextable::border_remove() %>%
+    flextable::hline(border = bdr_thin, part = "body") %>%
+    flextable::hline_top(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "body") %>%
+    flextable::padding(padding.top = 2, padding.bottom = 2, padding.left = 3.5, padding.right = 3.5, part = "body") %>%
+    flextable::padding(padding.top = 3, padding.bottom = 3, padding.left = 3.5, padding.right = 3.5, part = "header") %>%
+    flextable::valign(valign = "top", part = "body") %>%
+    flextable::align(align = "left", part = "all") %>%
+    flextable::align(j = ncol(df), align = "right", part = "all") %>%
+    flextable::width(width = col_widths_dbl) %>%
+    flextable::set_table_properties(layout = "fixed", opts_word = list(split = FALSE, repeat_headers = TRUE))
+}
+
+#' Chapter 1 Colour-Coding Legend Flextable (Matches Table 2 Scorecard Palette)
+#' @export
+make_vc_legend_ft <- function(
+    font_1L           = "Arial Narrow",
+    font_size_dbl     = 8,
+    header_bg_1L      = "#00384E",
+    target_width_dbl  = 7.07,
+    higher_cost_bg_1L = "#FEE2E2",
+    higher_cost_fg_1L = "#991B1B"
+) {
+  leg_tb <- tibble::tibble(
+    Rating = c(
+      "Favourable",
+      "Unfavourable / Higher cost",
+      "Uncertain / Marginal",
+      "Mixed findings",
+      "Not separately reported (NR)",
+      "Not yet assessed (NYA)"
+    ),
+    `Health benefit` = c(
+      "Improved (point estimate positive; CI/UI excludes 0 when reported)",
+      "Worse (point estimate negative; CI/UI excludes 0 when reported)",
+      "CI/UI crosses 0 or point estimate = 0",
+      "Both improved and worse comparisons",
+      "Incremental outcome not separately reported",
+      "\u2014"
+    ),
+    Cost = c(
+      "Cost-saving (point estimate negative; CI/UI excludes 0 when reported)",
+      "Higher cost (point estimate positive; CI/UI excludes 0 when reported)",
+      "CI/UI crosses 0 or point estimate = 0",
+      "Both cost-saving and higher-cost comparisons",
+      "Incremental cost not separately reported",
+      "\u2014"
+    ),
+    `Cost-effectiveness` = c(
+      "Cost-effective / Dominant",
+      "Not cost-effective / Dominated",
+      "Uncertain or Marginal",
+      "Both CE and Not CE comparisons",
+      "\u2014",
+      "\u2014"
+    ),
+    `Placeholder criteria` = c(
+      "\u2014", "\u2014", "\u2014", "\u2014", "\u2014",
+      "Acceptability, Access to care, Benefits beyond health"
+    )
+  )
+
+  bdr_thin <- officer::fp_border(color = "#CBD5E1", width = 0.5)
+  bdr_hdr  <- officer::fp_border(color = header_bg_1L, width = 0.75)
+
+  flextable::flextable(leg_tb) %>%
+    flextable::font(fontname = font_1L, part = "all") %>%
+    flextable::fontsize(size = font_size_dbl, part = "body") %>%
+    flextable::fontsize(size = font_size_dbl + 0.5, part = "header") %>%
+    flextable::bold(part = "header") %>%
+    flextable::bold(j = 1L, part = "body") %>%
+    flextable::color(color = "#FFFFFF", part = "header") %>%
+    flextable::bg(bg = header_bg_1L, part = "header") %>%
+    flextable::bg(i = 1L, j = 1L, bg = "#D1FAE5", part = "body") %>%
+    flextable::color(i = 1L, j = 1L, color = "#065F46", part = "body") %>%
+    flextable::bg(i = 2L, j = 1L, bg = higher_cost_bg_1L, part = "body") %>%
+    flextable::color(i = 2L, j = 1L, color = higher_cost_fg_1L, part = "body") %>%
+    flextable::bg(i = 3L, j = 1L, bg = "#FEF3C7", part = "body") %>%
+    flextable::color(i = 3L, j = 1L, color = "#92400E", part = "body") %>%
+    flextable::bg(i = 4L, j = 1L, bg = "#E0E7FF", part = "body") %>%
+    flextable::color(i = 4L, j = 1L, color = "#3730A3", part = "body") %>%
+    flextable::bg(i = 5L, j = 1L, bg = "#F1F5F9", part = "body") %>%
+    flextable::color(i = 5L, j = 1L, color = "#475569", part = "body") %>%
+    flextable::bg(i = 6L, j = 1L, bg = "#E2E8F0", part = "body") %>%
+    flextable::color(i = 6L, j = 1L, color = "#475569", part = "body") %>%
+    flextable::border_remove() %>%
+    flextable::hline(border = bdr_thin, part = "body") %>%
+    flextable::vline(border = bdr_thin, part = "body") %>%
+    flextable::hline_top(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "header") %>%
+    flextable::hline_bottom(border = bdr_hdr, part = "body") %>%
+    flextable::padding(padding.top = 2.5, padding.bottom = 2.5, padding.left = 3.5, padding.right = 3.5, part = "all") %>%
+    flextable::valign(valign = "top", part = "body") %>%
+    flextable::align(align = "left", part = "all") %>%
+    flextable::width(width = round(target_width_dbl * c(0.18, 0.23, 0.23, 0.19, 0.17), 2)) %>%
+    flextable::set_table_properties(layout = "fixed", opts_word = list(split = FALSE, repeat_headers = TRUE))
+}
+
+#' Editable Lookup Table for Expanding Short Intervention & Comparator Codes
+#'
+#' All expansions come directly from `aus_classifications_tb` / `Class_Comparator`.
+#' If `override_csv_1L` exists on disk, it is loaded instead so manual tweaks persist.
+#'
+#' @param override_csv_1L Optional path to `vc_name_replacements.csv`.
+#' @return Tibble with `Paper_id`, `Role` (`"intervention"` / `"comparator"`),
+#'   `Raw_Name`, `Display_Name`, and `Note`.
+#' @export
+make_vc_name_map_tb <- function(override_csv_1L = NULL) {
+  if (!is.null(override_csv_1L) && file.exists(override_csv_1L)) {
+    return(readr::read_csv(override_csv_1L, col_types = readr::cols(.default = "c"), show_col_types = FALSE))
+  }
+
+  tibble::tribble(
+    ~Paper_id, ~Role,          ~Raw_Name,                                   ~Display_Name,                                                                   ~Note,
+    "438",     "intervention", "AFT",                                       "Adolescent-focused individual therapy (AFT)",                                   "From aus_classifications_tb",
+    "438",     "comparator",   "AFT",                                       "Adolescent-focused individual therapy (AFT)",                                   "From Class_Comparator",
+    "438",     "intervention", "FBT",                                       "Family-based therapy (FBT)",                                                    "From aus_classifications_tb",
+    "499",     "intervention", "HYPE + Bef",                                "HYPE specialist BPD service + befriending (HYPE + Bef)",                        "Verify full HYPE/BPD & truncated text in aus_classifications_tb",
+    "499",     "comparator",   "HYPE + Bef",                                "HYPE specialist BPD service + befriending (HYPE + Bef)",                        "Verify full HYPE/BPD & truncated text in aus_classifications_tb",
+    "499",     "intervention", "HYPE + CAT",                                "HYPE specialist BPD service + weekly Cognitive Analytic Therapy (HYPE + CAT)",  "From aus_classifications_tb (verify HYPE/BPD acronym)",
+    "499",     "comparator",   "YMHS + Bef",                                "General youth mental health service model + befriending (YMHS + Bef)",          "From Class_Comparator",
+    "436",     "intervention", "Brief psychoeducation",                     "Brief psychoeducation (3 individual sessions)",                                 "From aus_classifications_tb",
+    "436",     "intervention", "Carer psychoeducation",                     "Carer psychoeducation (8 group sessions, carers only)",                         "From aus_classifications_tb",
+    "436",     "intervention", "CBT",                                       "Cognitive behavioural therapy (CBT; 20 individual sessions)",                     "From aus_classifications_tb",
+    "436",     "intervention", "Family therapy",                            "Family therapy (18 individual family sessions)",                                "From aus_classifications_tb",
+    "436",     "intervention", "Combined individual-group psychoeducation", "Psychoeducation (14 sessions: half group, half individual)",                    "From aus_classifications_tb",
+    "440",     "intervention", "Group Triple P",                            "Group Triple P (Level 4 Positive Parenting Programme)",                           "From aus_classifications_tb",
+    "440",     "intervention", "Individual Triple P",                       "Individual Triple P (Level 4 Positive Parenting Programme)",                      "From aus_classifications_tb",
+    "449",     "intervention", "TF-CBT (adults)",                           "Trauma-focused CBT (TF-CBT) with psychologist (adults)",                        "From aus_classifications_tb",
+    "449",     "intervention", "TF-CBT (children)",                         "Trauma-focused CBT (TF-CBT) with psychologist (children)",                      "From aus_classifications_tb",
+    "432",     "intervention", "Psychoeducation",                           "MoodSwings 2.0 internet self-management: psychoeducation",                      "From aus_classifications_tb",
+    "432",     "intervention", "Psychoeducation + CBT",                     "MoodSwings 2.0 internet self-management: psychoeducation + CBT",                "From aus_classifications_tb",
+    "432",     "comparator",   "Forum",                                     "Moderated, asynchronous peer discussion forum only (active control)",           "From aus_classifications_tb"
+  )
+}
+
+
 #' Build Visual-Comparison Pipeline Configuration
 #'
 #' Creates a structured configuration list for batch visual-comparison and reporting runs.
